@@ -79,7 +79,8 @@ function initViewModeSwitcher() {
 }
 
 /**
- * Инициализирует фильтрацию типов связей (import, from_import, export, test, etc.).
+ * Инициализирует фильтрацию типов связей (import, from_import, export, test, etc.)
+ * и пересчитывает состав Bundle при каждом изменении фильтра.
  */
 function initEdgeTypeFilters() {
     const checkboxes = document.querySelectorAll('.edge-filter-checkbox');
@@ -91,13 +92,16 @@ function initEdgeTypeFilters() {
             } else {
                 state.activeEdgeTypes.delete(edgeType);
             }
+            if (state.selectedFileId) {
+                openInspector(state.selectedFileId);
+            }
             renderGraph(selectFile);
         };
     });
 }
 
 /**
- * Инициализирует элементы управления глубиной для слоевого графа.
+ * Инициализирует элементы управления глубиной обхода и синхронно пересчитывает Bundle.
  */
 function initLayeredControls() {
     const depthSlider = document.getElementById('layered-depth-slider');
@@ -108,37 +112,55 @@ function initLayeredControls() {
             const d = parseInt(e.target.value, 10);
             state.layeredSettings.depth = d;
             depthValue.innerText = d.toString();
-            if (state.currentViewMode === 'layered') {
-                renderGraph(selectFile);
+            if (state.selectedFileId) {
+                openInspector(state.selectedFileId);
             }
+            renderGraph(selectFile);
         };
     }
 }
 
-async function tryLoadServerGraph() {
-    const resp = await fetch('/api/graph');
+/**
+ * Загружает граф с FastAPI-сервера и преобразует его во внутренний формат `state.projectFiles`.
+ * Корректно извлекает имя директории из относительного пути файла `n.id`.
+ *
+ * @async
+ * @param {boolean} [forceRefresh=false] - Принудительно пересканировать проект на сервере.
+ * @returns {Promise<void>}
+ */
+export async function tryLoadServerGraph(forceRefresh = false) {
+    const url = forceRefresh ? '/api/graph?refresh=true' : '/api/graph';
+    const resp = await fetch(url, { cache: 'no-store' });
     if (!resp.ok) return;
 
     const data = await resp.json();
     if (data.nodes && data.nodes.length > 0) {
-        const mappedFiles = data.nodes.map(n => ({
-            id: n.id,
-            name: n.label,
-            folder: n.parent && n.parent !== 'root' ? n.parent.split('/').pop() : 'root',
-            role: n.id.includes('test') ? 'test suite' : 'module',
-            lines: n.lines || 1,
-            language: n.ext === '.py' ? 'Python' : n.ext === '.dart' ? 'Dart' : 'TypeScript/JS',
-            tags: [n.ext ? n.ext.replace('.', '').toUpperCase() : 'CODE'],
-            exports: n.exports || [],
-            content: n.content || '',
-            dependencies: (data.edges || [])
-                .filter(e => e.from === n.id)
-                .map(e => ({
-                    target: e.to,
-                    type: e.type || 'import',
-                    statement: e.to
-                }))
-        }));
+        const mappedFiles = data.nodes.map(n => {
+            const parts = (n.id || '').split('/');
+            // Берем непосредственную папку файла (например, 'middleware' для 'ciderly-backend/middleware/requestLogger.js')
+            const folderName = parts.length > 2
+                ? parts[parts.length - 2]
+                : (parts.length === 2 ? 'root' : (n.group || 'root'));
+
+            return {
+                id: n.id,
+                name: n.label || parts[parts.length - 1],
+                folder: folderName,
+                role: n.id.includes('test') ? 'test suite' : 'module',
+                lines: n.lines || 1,
+                language: n.ext === '.py' ? 'Python' : n.ext === '.dart' ? 'Dart' : 'TypeScript/JS',
+                tags: [n.ext ? n.ext.replace('.', '').toUpperCase() : 'CODE', folderName],
+                exports: n.exports || [],
+                content: n.content || '',
+                dependencies: (data.edges || [])
+                    .filter(e => e.from === n.id)
+                    .map(e => ({
+                        target: e.to,
+                        type: e.type || 'import',
+                        statement: e.to
+                    }))
+            };
+        });
 
         const serverProjectName = mappedFiles[0].id.split('/')[0] || 'server-repo';
         state.projects.set(serverProjectName, mappedFiles);

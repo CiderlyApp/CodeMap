@@ -1,81 +1,159 @@
 /**
- * @fileoverview Контроллер инспектора, вкладки архитектурных метрик и генератора Bundle для LLM.
+ * @fileoverview Контроллер UI правой панели инспектора.
+ *
+ * Координирует отображение списков прямых и обратных зависимостей, подсветку иконок пина,
+ * а также предоставляет кнопки «📚 Весь проект» и «🗑️ Сбросить бандл».
+ * Реэкспортирует публичные функции из подмодулей для полной обратной совместимости.
  *
  * @module inspectorController
  */
 
 import { state } from './state.js';
 import { renderGraph } from './canvas-controller.js';
-import { computeGraphMetrics } from './graph-engine.js';
+import {
+    getDeduplicatedBundleFileIds,
+    resetBundleState,
+    addAllProjectFilesToBundle
+} from './bundle-engine.js';
+import {
+    fetchFileContent,
+    buildFormattedAIContext,
+    buildEntireProjectAIContext
+} from './context-formatter.js';
+import { updateMetricsView } from './inspector-metrics-view.js';
 
-export function getDeduplicatedBundleFileIds(rootFileId, onlySingle = false) {
-    const fileMap = new Map(state.projectFiles.map(f => [f.id, f]));
-    if (!fileMap.has(rootFileId)) return [];
+export {
+    getDeduplicatedBundleFileIds,
+    resetBundleState,
+    addAllProjectFilesToBundle,
+    fetchFileContent,
+    buildFormattedAIContext,
+    buildEntireProjectAIContext,
+    updateMetricsView
+};
 
-    if (onlySingle) {
-        return state.excludedContextFiles.has(rootFileId) ? [] : [rootFileId];
+/**
+ * Синхронизирует визуальную подсветку всех иконок пина (в шапке инспектора и в левом дереве файлов).
+ *
+ * @returns {void}
+ */
+export function syncPinIconsHighlight() {
+    const pinnedSet = state.customContextFiles || new Set();
+
+    // 1. Кнопка пина в правой панели инспектора
+    const inspectorPinBtn = document.getElementById('btn-toggle-custom-context');
+    if (inspectorPinBtn) {
+        const isCurrentPinned = Boolean(state.selectedFileId && pinnedSet.has(state.selectedFileId));
+        inspectorPinBtn.classList.toggle('active', isCurrentPinned);
+        inspectorPinBtn.classList.toggle('pin-active', isCurrentPinned);
+        inspectorPinBtn.setAttribute('aria-pressed', isCurrentPinned ? 'true' : 'false');
+        inspectorPinBtn.style.backgroundColor = isCurrentPinned ? 'rgba(168, 85, 247, 0.25)' : '';
+        inspectorPinBtn.style.borderColor = isCurrentPinned ? '#a855f7' : '';
+        inspectorPinBtn.style.color = isCurrentPinned ? '#e9d5ff' : '';
+        inspectorPinBtn.style.boxShadow = isCurrentPinned ? '0 0 10px rgba(168, 85, 247, 0.45)' : '';
     }
 
-    const reverseDepsMap = new Map();
-    state.projectFiles.forEach(f => {
-        (f.dependencies || []).forEach(dep => {
-            if (!reverseDepsMap.has(dep.target)) {
-                reverseDepsMap.set(dep.target, new Set());
-            }
-            reverseDepsMap.get(dep.target).add(f.id);
-        });
+    // 2. Строки и иконки пинов в левом дереве файлов
+    document.querySelectorAll('.tree-file').forEach(row => {
+        const fId = row.dataset.fileId;
+        const isPinned = Boolean(fId && pinnedSet.has(fId));
+        row.classList.toggle('pinned-to-context', isPinned);
+        row.style.background = isPinned ? 'rgba(168, 85, 247, 0.14)' : '';
+        row.style.borderLeft = isPinned ? '3px solid #a855f7' : '';
+
+        const pinBtn = row.querySelector('.btn-tree-pin');
+        if (pinBtn) {
+            pinBtn.classList.toggle('active', isPinned);
+            pinBtn.innerHTML = '📌';
+            pinBtn.style.opacity = isPinned ? '1' : '';
+            pinBtn.style.background = isPinned ? 'rgba(168, 85, 247, 0.28)' : '';
+            pinBtn.style.border = isPinned ? '1px solid #a855f7' : '';
+            pinBtn.style.borderRadius = '6px';
+            pinBtn.style.boxShadow = isPinned ? '0 0 8px rgba(168, 85, 247, 0.55)' : '';
+        }
     });
-
-    const visited = new Set();
-    const queue = [];
-
-    const addSeed = (id) => {
-        if (fileMap.has(id) && !state.excludedContextFiles.has(id) && !visited.has(id)) {
-            visited.add(id);
-            queue.push(id);
-        }
-    };
-
-    addSeed(rootFileId);
-    (state.customContextFiles || new Set()).forEach(id => addSeed(id));
-
-    while (queue.length > 0) {
-        const currId = queue.shift();
-        const currFile = fileMap.get(currId);
-        if (!currFile) continue;
-
-        (currFile.dependencies || []).forEach(dep => {
-            const targetId = dep.target;
-            if (fileMap.has(targetId) && !state.excludedContextFiles.has(targetId) && !visited.has(targetId)) {
-                visited.add(targetId);
-                queue.push(targetId);
-            }
-        });
-
-        const callers = reverseDepsMap.get(currId);
-        if (callers) {
-            callers.forEach(callerId => {
-                if (fileMap.has(callerId) && !state.excludedContextFiles.has(callerId) && !visited.has(callerId)) {
-                    visited.add(callerId);
-                    queue.push(callerId);
-                }
-            });
-        }
-    }
-
-    const result = Array.from(visited);
-    const rootIndex = result.indexOf(rootFileId);
-    if (rootIndex > 0) {
-        result.splice(rootIndex, 1);
-        result.unshift(rootFileId);
-    }
-
-    return result;
 }
 
+/**
+ * Монтирует дополнительную панель действий бандла:
+ * - «📚 Весь проект» (добавляет все файлы проекта в бандл и копирует их в буфер)
+ * - «🗑️ Сбросить бандл» (очищает все пины и исключения для сборки с нуля)
+ *
+ * @returns {void}
+ */
+export function ensureBundleQuickActionsBar() {
+    if (document.getElementById('bundle-extra-actions-bar')) return;
+
+    const btnBundle = document.getElementById('btn-copy-bundle');
+    if (!btnBundle || !btnBundle.parentElement) return;
+
+    const parentRow = btnBundle.parentElement;
+    const actionsBar = document.createElement('div');
+    actionsBar.id = 'bundle-extra-actions-bar';
+    actionsBar.style.cssText = 'display: flex; gap: 6px; margin-top: 8px; width: 100%;';
+
+    actionsBar.innerHTML = `
+        <button id="btn-copy-entire-project" type="button" title="Добавить в бандл и скопировать все файлы проекта"
+            style="flex: 1; height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.12); color: #38bdf8; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px; transition: all 0.15s;">
+            <span>📚</span> Весь проект
+        </button>
+        <button id="btn-reset-bundle" type="button" title="Очистить все закрепленные файлы (PIN) и сбросить исключения бандла"
+            style="flex: 1; height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid rgba(244, 63, 94, 0.35); background: rgba(244, 63, 94, 0.12); color: #fb7185; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px; transition: all 0.15s;">
+            <span>🗑️</span> Сбросить бандл
+        </button>
+    `;
+
+    parentRow.insertAdjacentElement('afterend', actionsBar);
+
+    const btnCopyProject = document.getElementById('btn-copy-entire-project');
+    const btnResetBundle = document.getElementById('btn-reset-bundle');
+
+    if (btnCopyProject) {
+        btnCopyProject.onclick = async () => {
+            addAllProjectFilesToBundle();
+            syncPinIconsHighlight();
+            if (state.selectedFileId) openInspector(state.selectedFileId);
+            renderGraph();
+
+            const oldHtml = btnCopyProject.innerHTML;
+            btnCopyProject.innerHTML = '⏳ Копирование...';
+            try {
+                const text = await buildEntireProjectAIContext();
+                await navigator.clipboard.writeText(text);
+                btnCopyProject.innerHTML = `✅ Скопировано (${state.projectFiles.length})!`;
+            } catch (e) {
+                console.error('Ошибка копирования всего проекта:', e);
+                btnCopyProject.innerHTML = '❌ Ошибка';
+            }
+            setTimeout(() => { btnCopyProject.innerHTML = oldHtml; }, 2000);
+        };
+    }
+
+    if (btnResetBundle) {
+        btnResetBundle.onclick = () => {
+            resetBundleState();
+            syncPinIconsHighlight();
+            if (state.selectedFileId) openInspector(state.selectedFileId);
+            renderGraph();
+
+            const oldHtml = btnResetBundle.innerHTML;
+            btnResetBundle.innerHTML = '✨ Сброшено!';
+            setTimeout(() => { btnResetBundle.innerHTML = oldHtml; }, 1200);
+        };
+    }
+}
+
+/**
+ * Открывает и обновляет правую панель инспектора для выбранного файла.
+ *
+ * @param {string} fileId - Идентификатор выбранного файла.
+ * @returns {void}
+ */
 export function openInspector(fileId) {
     const file = state.projectFiles.find(f => f.id === fileId);
     if (!file) return;
+
+    ensureBundleQuickActionsBar();
 
     safeSetText('inspector-file-name', file.name);
     safeSetText('inspector-file-path', file.id);
@@ -86,7 +164,6 @@ export function openInspector(fileId) {
         tagsEl.innerHTML = (file.tags || []).map(t => `<span class="badge">${t}</span>`).join('');
     }
 
-    // Рефакторинг
     const banner = document.getElementById('inspector-refactor-banner');
     const desc = document.getElementById('inspector-refactor-desc');
     if (banner && desc) {
@@ -98,8 +175,10 @@ export function openInspector(fileId) {
         }
     }
 
-    // Входящие импорты
-    const directDeps = file.dependencies || [];
+    // 1. Входящие зависимости (Импортирует) — включены по умолчанию (✅)
+    const directDeps = (file.dependencies || []).filter(
+        d => !state.activeEdgeTypes || state.activeEdgeTypes.has(d.type || 'import')
+    );
     safeSetText('inspector-imports-count', directDeps.length.toString());
     const importsList = document.getElementById('inspector-imports-list');
     if (importsList) {
@@ -122,8 +201,12 @@ export function openInspector(fileId) {
         });
     }
 
-    // Обратные зависимости
-    const importedBy = state.projectFiles.filter(o => (o.dependencies || []).some(d => d.target === file.id));
+    // 2. Обратные зависимости (Используется в) — включены по умолчанию (✅)
+    const importedBy = state.projectFiles.filter(o =>
+        (o.dependencies || []).some(
+            d => d.target === file.id && (!state.activeEdgeTypes || state.activeEdgeTypes.has(d.type || 'import'))
+        )
+    );
     safeSetText('inspector-imported-by-count', importedBy.length.toString());
     const importedByList = document.getElementById('inspector-imported-by-list');
     if (importedByList) {
@@ -148,24 +231,31 @@ export function openInspector(fileId) {
 
     renderBundleCompositionList();
     renderCustomContextList();
+    syncPinIconsHighlight();
     updateMetricsView(fileId);
 
-    // Статистика
+    // Статистика и суммарные строки реального состава Bundle
     const allBundleIds = getDeduplicatedBundleFileIds(fileId, false);
+    const fileMap = new Map(state.projectFiles.map(p => [p.id, p]));
+
     safeSetText('active-deps-count', allBundleIds.length.toString());
     safeSetText('inspector-stat-direct', directDeps.length.toString());
     safeSetText('inspector-stat-reverse', importedBy.length.toString());
     safeSetText('inspector-stat-bundle', allBundleIds.length.toString());
     safeSetText('inspector-stat-lines', file.lines.toString());
 
-    // Суммарные строки бандла
     const totalBundleLines = allBundleIds.reduce((sum, id) => {
-        const f = state.projectFiles.find(p => p.id === id);
+        const f = fileMap.get(id);
         return sum + (f ? f.lines : 0);
     }, 0);
     safeSetText('bundle-total-lines-label', totalBundleLines.toLocaleString());
 }
 
+/**
+ * Отрисовывает список файлов, вошедших в транзитивный Bundle.
+ *
+ * @returns {void}
+ */
 export function renderBundleCompositionList() {
     const list = document.getElementById('inspector-bundle-list');
     if (!list || !state.selectedFileId) return;
@@ -202,15 +292,15 @@ export function renderBundleCompositionList() {
     });
 }
 
+/**
+ * Отрисовывает список вручную закрепленных (PINNED) файлов.
+ *
+ * @returns {void}
+ */
 export function renderCustomContextList() {
     const list = document.getElementById('inspector-custom-context-list');
     safeSetText('inspector-custom-context-count', state.customContextFiles.size.toString());
-
-    const pinBtn = document.getElementById('btn-toggle-custom-context');
-    if (pinBtn && state.selectedFileId) {
-        const isPinned = state.customContextFiles.has(state.selectedFileId);
-        pinBtn.classList.toggle('active', isPinned);
-    }
+    syncPinIconsHighlight();
 
     if (!list) return;
 
@@ -240,88 +330,11 @@ export function renderCustomContextList() {
 }
 
 /**
- * Обновляет панель архитектурных метрик (In-degree, Out-degree, SCC, плотность).
+ * Переключает закрепление (PIN) файла в пользовательском контексте и обновляет подсветку.
+ *
+ * @param {string} fileId - Идентификатор файла.
+ * @returns {void}
  */
-export function updateMetricsView(fileId) {
-    const container = document.getElementById('inspector-metrics-view');
-    if (!container) return;
-
-    const metrics = computeGraphMetrics(state.projectFiles, state.activeEdgeTypes);
-    const inDeg = metrics.inDegreeMap.get(fileId) || 0;
-    const outDeg = metrics.outDegreeMap.get(fileId) || 0;
-
-    // Проверка на участие в цикле
-    const cycleComp = metrics.cycles.find(comp => comp.includes(fileId));
-    const isCyclic = Boolean(cycleComp);
-
-    // Межмодульные связи данного файла
-    const file = state.projectFiles.find(f => f.id === fileId);
-    let crossModuleOutgoing = 0;
-    if (file) {
-        const fileMap = new Map(state.projectFiles.map(f => [f.id, f]));
-        (file.dependencies || []).forEach(d => {
-            const tgt = fileMap.get(d.target);
-            if (tgt && tgt.folder !== file.folder) crossModuleOutgoing++;
-        });
-    }
-
-    container.innerHTML = `
-        <div class="metric-card-group">
-            <div class="group-title">Метрики выбранного файла</div>
-            <div class="stat-metric-row">
-                <span>In-degree (используется в файлах)</span>
-                <strong>${inDeg}</strong>
-            </div>
-            <div class="stat-metric-row">
-                <span>Out-degree (зависит от файлов)</span>
-                <strong>${outDeg}</strong>
-            </div>
-            <div class="stat-metric-row">
-                <span>Межмодульных исходящих связей</span>
-                <strong>${crossModuleOutgoing}</strong>
-            </div>
-            <div class="stat-metric-row">
-                <span>Участие в циклических зависимостях</span>
-                <strong style="color: ${isCyclic ? 'var(--warn-critical)' : '#10b981'};">
-                    ${isCyclic ? `Да (${cycleComp.length} файлов в цикле)` : 'Нет'}
-                </strong>
-            </div>
-            ${isCyclic ? `
-                <div class="cycle-members-box">
-                    <span class="field-hint">Файлы петли зависимостей:</span>
-                    <ul class="cycle-file-list">
-                        ${cycleComp.map(cId => `<li><code>${cId.split('/').pop()}</code></li>`).join('')}
-                    </ul>
-                </div>
-            ` : ''}
-        </div>
-
-        <div class="metric-card-group" style="margin-top: 14px;">
-            <div class="group-title">Общесистемные метрики проекта</div>
-            <div class="stat-metric-row">
-                <span>Всего файлов / связей</span>
-                <strong>${metrics.totalFiles} / ${metrics.totalEdges}</strong>
-            </div>
-            <div class="stat-metric-row">
-                <span>Плотность графа связей</span>
-                <strong>${(metrics.density * 100).toFixed(2)}%</strong>
-            </div>
-            <div class="stat-metric-row">
-                <span>Межмодульных связей</span>
-                <strong>${metrics.crossModuleEdgesCount}</strong>
-            </div>
-            <div class="stat-metric-row">
-                <span>Изолированных файлов (сирот)</span>
-                <strong>${metrics.isolatedFiles.length}</strong>
-            </div>
-            <div class="stat-metric-row">
-                <span>Всего архитектурных циклов (SCC)</span>
-                <strong>${metrics.cycles.length}</strong>
-            </div>
-        </div>
-    `;
-}
-
 export function toggleCustomContextFile(fileId) {
     if (!fileId) return;
 
@@ -332,75 +345,39 @@ export function toggleCustomContextFile(fileId) {
         state.excludedContextFiles.delete(fileId);
     }
 
+    syncPinIconsHighlight();
     if (state.selectedFileId) openInspector(state.selectedFileId);
     renderGraph();
 }
 
+/**
+ * Очищает все закрепленные вручную файлы и пользовательские исключения.
+ *
+ * @returns {void}
+ */
 export function clearCustomContext() {
-    state.customContextFiles.clear();
+    resetBundleState();
+    syncPinIconsHighlight();
     if (state.selectedFileId) openInspector(state.selectedFileId);
     renderGraph();
 }
 
+/**
+ * Переключает исключение файла из расчета Bundle.
+ *
+ * @param {string} fileId - Идентификатор файла.
+ * @returns {void}
+ */
 export function toggleContextExclusion(fileId) {
     if (state.excludedContextFiles.has(fileId)) {
         state.excludedContextFiles.delete(fileId);
     } else {
         state.excludedContextFiles.add(fileId);
+        state.customContextFiles.delete(fileId);
     }
+    syncPinIconsHighlight();
     if (state.selectedFileId) openInspector(state.selectedFileId);
     renderGraph();
-}
-
-export async function fetchFileContent(file) {
-    if (file.content) return file.content;
-    try {
-        const resp = await fetch('/api/export_ai', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ files: [file.id] })
-        });
-        if (resp.ok) {
-            const data = await resp.json();
-            const raw = data.text || '';
-            const match = raw.match(/<file[^>]*>([\s\S]*?)<\/file>/);
-            return match ? match[1].trim() : raw;
-        }
-    } catch (e) {
-        console.warn('Серверный код недоступен:', e);
-    }
-    return `// Файл: ${file.name}\n// Путь: ${file.id}\n// Строк: ${file.lines}`;
-}
-
-export async function buildFormattedAIContext(rootFileId, onlySingle = false) {
-    const fileMap = new Map(state.projectFiles.map(f => [f.id, f]));
-    const targetIds = getDeduplicatedBundleFileIds(rootFileId, onlySingle);
-    if (targetIds.length === 0) return '';
-
-    const root = fileMap.get(rootFileId);
-    const output = [];
-
-    if (targetIds.length > 1 && root) {
-        output.push(`// ========================================================`);
-        output.push(`// CONTEXT BUNDLE FOR: ${root.name}`);
-        output.push(`// TOTAL UNIQUE FILES (TRANSITIVE): ${targetIds.length}`);
-        output.push(`// ========================================================\n`);
-    }
-
-    for (const fId of targetIds) {
-        const fileObj = fileMap.get(fId);
-        if (!fileObj) continue;
-
-        const content = await fetchFileContent(fileObj);
-
-        output.push(`// ========================================================`);
-        output.push(`// FILE: ${fileObj.id}`);
-        output.push(`// ========================================================`);
-        output.push(content.trimEnd());
-        output.push('\n');
-    }
-
-    return output.join('\n');
 }
 
 export function initCodeViewerTabs() {
@@ -456,6 +433,8 @@ export function initAICopyButtons() {
     const btnPin = document.getElementById('btn-toggle-custom-context');
     const btnClear = document.getElementById('btn-clear-custom-context');
 
+    ensureBundleQuickActionsBar();
+
     if (btnOnly) {
         btnOnly.onclick = async () => {
             if (!state.selectedFileId) return;
@@ -473,8 +452,8 @@ export function initAICopyButtons() {
             await navigator.clipboard.writeText(text);
             btnBundle.innerText = '✅ Скопирован бандл!';
             setTimeout(() => {
-                const countBadge = document.getElementById('active-deps-count');
-                btnBundle.innerHTML = `<span>📦</span> Бандл (<span id="active-deps-count">${countBadge ? countBadge.innerText : '0'}</span>)`;
+                const currentCount = getDeduplicatedBundleFileIds(state.selectedFileId, false).length;
+                btnBundle.innerHTML = `<span>📦</span> Бандл (<span id="active-deps-count">${currentCount}</span>)`;
             }, 2000);
         };
     }
