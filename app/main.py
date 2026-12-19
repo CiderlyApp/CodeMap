@@ -422,14 +422,15 @@ def export_code_post(payload: ExportRequest) -> Response:
     nodes_map = analyzer.get_nodes_map_copy()
     output: List[str] = []
     total_bytes = 0
+    unique_files = list(dict.fromkeys(payload.files))
 
-    for rel_path in payload.files:
+    for rel_path in unique_files:
         file_data = nodes_map.get(rel_path)
         if not file_data:
             continue
 
         full_path = file_data["path"]
-        if not analyzer.is_safe_path(full_path):
+        if not analyzer._is_safe_path(full_path):
             continue
 
         header = (
@@ -463,27 +464,29 @@ def export_code_post(payload: ExportRequest) -> Response:
 
 
 @app.post("/api/export_ai")
-def export_code_ai(payload: ExportRequest) -> Dict[str, str]:
+def export_code_ai(payload: ExportRequest) -> Dict[str, Any]:
     """
     Форматирует выбранные файлы проекта в Markdown/XML для контекста языковых моделей (LLM).
 
     :param payload: Модель запроса со списком файлов.
     :type payload: ExportRequest
     :raises HTTPException: При превышении лимита размера экспорта (HTTP 413).
-    :return: Словарь с полем ``text``.
-    :rtype: Dict[str, str]
+    :return: Словарь с полями ``text`` (Markdown/XML) и ``files`` (путь → содержимое).
+    :rtype: Dict[str, Any]
     """
     nodes_map = analyzer.get_nodes_map_copy()
     output: List[str] = []
+    files_map: Dict[str, str] = {}
     total_bytes = 0
+    unique_files = list(dict.fromkeys(payload.files))
 
-    for rel_path in payload.files:
+    for rel_path in unique_files:
         file_data = nodes_map.get(rel_path)
         if not file_data:
             continue
 
         full_path = file_data["path"]
-        if not analyzer.is_safe_path(full_path):
+        if not analyzer._is_safe_path(full_path):
             continue
 
         output.append(f"### Файл: `{rel_path}`")
@@ -495,9 +498,10 @@ def export_code_ai(payload: ExportRequest) -> Dict[str, str]:
             if total_bytes > MAX_EXPORT_BYTES:
                 raise HTTPException(status_code=413, detail="Превышен допустимый размер экспорта (20 МБ)")
             output.append(content_chunk)
+            files_map[rel_path] = content_chunk
         except OSError as e:
             logger.warning("Ошибка чтения файла при AI-экспорте %s: %s", full_path, e)
             output.append("// Ошибка чтения содержимого файла")
         output.append("</file>\n")
 
-    return {"text": "\n".join(output)}
+    return {"text": "\n".join(output), "files": files_map}

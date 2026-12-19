@@ -11,11 +11,11 @@ let edgesDataSet = null;
 let nodesView = null;
 let activeProjects = new Set();
 let network = null;
-let selectedNodeId = null; 
+let selectedNodeId = null;
 
 let currentProjDistance = 1800;
-let currentElemDistance = 160; 
-let orphanFilterMode = 'no-orphans'; 
+let currentElemDistance = 160;
+let orphanFilterMode = 'no-orphans';
 
 let highlightedNodes = [];
 let highlightedEdges = [];
@@ -126,12 +126,12 @@ async function loadGraph(refresh = false) {
                 const count = lonelyCounts[project];
                 lonelyCounts[project]++;
 
-                const colLimit = 7; 
+                const colLimit = 7;
                 const col = count % colLimit;
                 const row = Math.floor(count / colLimit);
 
                 posX = centerX - 350 + (col * 125);
-                posY = centerY + 450 + (row * 45); 
+                posY = centerY + 450 + (row * 45);
 
                 isFixed = true;
                 usePhysics = false;
@@ -146,13 +146,13 @@ async function loadGraph(refresh = false) {
             const globalBgColor = getGlobalTypeColor(node.group);
 
             const baseFontSize = 10;
-            const additionalSize = Math.min(Math.log(node.lines || 1) * 1.5, 8); 
+            const additionalSize = Math.min(Math.log(node.lines || 1) * 1.5, 8);
             const finalFontSize = Math.round(baseFontSize + additionalSize);
 
             return {
                 id: node.id,
                 label: node.label,
-                customGroup: node.group, 
+                customGroup: node.group,
                 project: project,
                 x: posX,
                 y: posY,
@@ -177,7 +177,7 @@ async function loadGraph(refresh = false) {
         circularSet.clear();
         if (data.circular_edges) {
             data.circular_edges.forEach(edge => {
-                circularSet.add(`<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mrow><mi>e</mi><mi>d</mi><mi>g</mi><mi>e</mi><mi mathvariant="normal">.</mi><mi>f</mi><mi>r</mi><mi>o</mi><mi>m</mi></mrow><mo>−</mo><mo>&gt;</mo></mrow><annotation encoding="application/x-tex">{edge.from}-&gt;</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord"><span class="mord mathnormal">e</span><span class="mord mathnormal">d</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mord mathnormal">e</span><span class="mord">.</span><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mord mathnormal">o</span><span class="mord mathnormal">m</span></span><span class="mord">−</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&gt;</span></span></span></span>{edge.to}`);
+                circularSet.add(`${edge.from}->${edge.to}`);
             });
         }
 
@@ -203,16 +203,16 @@ async function loadGraph(refresh = false) {
 
         nodesDataSet = new vis.DataSet(formattedNodes);
         edgesDataSet = new vis.DataSet(allEdges.map(edge => {
-            const edgeId = `<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mrow><mi>e</mi><mi>d</mi><mi>g</mi><mi>e</mi><mi mathvariant="normal">.</mi><mi>f</mi><mi>r</mi><mi>o</mi><mi>m</mi></mrow><mo>−</mo><mo>&gt;</mo></mrow><annotation encoding="application/x-tex">{edge.from}-&gt;</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord"><span class="mord mathnormal">e</span><span class="mord mathnormal">d</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mord mathnormal">e</span><span class="mord">.</span><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mord mathnormal">o</span><span class="mord mathnormal">m</span></span><span class="mord">−</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&gt;</span></span></span></span>{edge.to}`;
+            const edgeId = `${edge.from}->${edge.to}`;
             const isCircular = circularSet.has(edgeId);
             return {
                 id: edgeId,
                 from: edge.from,
                 to: edge.to,
                 arrows: 'to',
-                color: { 
-                    color: isCircular ? '#e74c3c' : '#bdc3c7', 
-                    highlight: '#3498db' 
+                color: {
+                    color: isCircular ? '#e74c3c' : '#bdc3c7',
+                    highlight: '#3498db'
                 },
                 width: isCircular ? 3.5 : 1.5,
                 title: isCircular ? '⚠️ Архитектурная петля (циклическая зависимость)' : ''
@@ -241,12 +241,12 @@ async function loadGraph(refresh = false) {
                 enabled: true,
                 solver: 'barnesHut',
                 barnesHut: {
-                    gravitationalConstant: -45000, 
-                    centralGravity: 0.1,         
-                    springLength: currentElemDistance * 1.5, 
+                    gravitationalConstant: -45000,
+                    centralGravity: 0.1,
+                    springLength: currentElemDistance * 1.5,
                     springConstant: 0.04,
                     damping: 0.12,
-                    avoidOverlap: 1               
+                    avoidOverlap: 1
                 },
                 stabilization: { enabled: true, iterations: 250, updateInterval: 25 }
             },
@@ -479,7 +479,7 @@ function resetHighlighting() {
 }
 
 function handleSelect(nodeId) {
-    selectedNodeId = nodeId; 
+    selectedNodeId = nodeId;
     UI.updateSelectedInfo(nodeId);
 
     const upstream = new Set();
@@ -521,9 +521,9 @@ function handleSelect(nodeId) {
             borderWidth = 4;
         }
 
-        nodeUpdate.push({ 
-            id: node.id, 
-            opacity: opacity, 
+        nodeUpdate.push({
+            id: node.id,
+            opacity: opacity,
             borderWidth: borderWidth
         });
     });
@@ -533,7 +533,7 @@ function handleSelect(nodeId) {
     const currentAnimateEdges = [];
 
     allEdges.forEach(edge => {
-        const edgeId = `<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mrow><mi>e</mi><mi>d</mi><mi>g</mi><mi>e</mi><mi mathvariant="normal">.</mi><mi>f</mi><mi>r</mi><mi>o</mi><mi>m</mi></mrow><mo>−</mo><mo>&gt;</mo></mrow><annotation encoding="application/x-tex">{edge.from}-&gt;</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord"><span class="mord mathnormal">e</span><span class="mord mathnormal">d</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mord mathnormal">e</span><span class="mord">.</span><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mord mathnormal">o</span><span class="mord mathnormal">m</span></span><span class="mord">−</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&gt;</span></span></span></span>{edge.to}`;
+        const edgeId = `${edge.from}->${edge.to}`;
         let color = null;
         let width = null;
         let animate = false;
@@ -549,9 +549,9 @@ function handleSelect(nodeId) {
         }
 
         if (color) {
-            edgeUpdate.push({ 
-                id: edgeId, 
-                color: { color: color }, 
+            edgeUpdate.push({
+                id: edgeId,
+                color: { color: color },
                 width: width,
                 dashes: animate ? [5, 5] : false
             });
@@ -585,7 +585,7 @@ function handleSelect(nodeId) {
 }
 
 function handleDeselect() {
-    selectedNodeId = null; 
+    selectedNodeId = null;
     UI.updateSelectedInfo(null);
     resetHighlighting();
 }

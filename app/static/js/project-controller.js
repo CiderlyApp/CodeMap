@@ -1,3 +1,6 @@
+// ========================================================
+// FILE: app/static/js/project-controller.js
+// ========================================================
 /**
  * @fileoverview Контроллер сессий проектов и списка кандидатов на рефакторинг.
  * @module projectController
@@ -17,6 +20,15 @@ import {
 import { renderGraph } from './canvas-controller.js';
 import { openInspector } from './inspector-controller.js';
 import { initTree, selectFile } from './tree-controller.js';
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
 export function initProjectManager() {
     const btnAddProject = document.getElementById('btn-add-project');
@@ -72,7 +84,8 @@ export function initProjectManager() {
 
             const rawList = [];
             for (const f of files) {
-                const ext = f.name.substring(f.name.lastIndexOf('.'));
+                const dotIdx = f.name.lastIndexOf('.');
+                const ext = dotIdx >= 0 ? f.name.substring(dotIdx) : '';
                 if (['.py', '.js', '.jsx', '.ts', '.tsx', '.dart'].includes(ext)) {
                     const content = await f.text();
                     rawList.push({
@@ -106,7 +119,7 @@ export function renderProjectDropdownList() {
         const item = document.createElement('div');
         item.className = `project-menu-item ${name === state.activeProjectName ? 'active' : ''}`;
         item.innerHTML = `
-            <span class="project-item-name">📁 ${name} (${files.length} f)</span>
+            <span class="project-item-name">📁 ${escapeHtml(name)} (${files.length} f)</span>
             ${state.projects.size > 1 ? '<button class="btn-remove-project" title="Удалить">✕</button>' : ''}
         `;
 
@@ -140,9 +153,14 @@ export async function switchActiveProject(projectName) {
     state.projectFiles = state.projects.get(projectName);
     await saveActiveProjectName(projectName);
 
+    // Сброс контекста предыдущего проекта, чтобы исключения, пины и координаты не протекали
     state.selectedFileId = state.projectFiles[0]?.id || null;
     state.isOverviewMode = true;
     state.focusFiles.clear();
+    state.customContextFiles.clear();
+    state.excludedContextFiles.clear();
+    state.collapsedFolders.clear();
+    state.freeLayoutPositions.clear();
 
     const label = document.getElementById('current-project-label');
     const stats = document.getElementById('project-stats-label');
@@ -175,7 +193,7 @@ export function updateCandidates() {
         const isCritical = f.lines >= state.thresholds.critical;
         item.className = `candidate-card-item ${isCritical ? 'severity-critical' : ''}`;
         item.innerHTML = `
-            <div class="candidate-name">⚠️ ${f.name}</div>
+            <div class="candidate-name">⚠️ ${escapeHtml(f.name)}</div>
             <div class="candidate-lines">${f.lines.toLocaleString()} lines</div>
         `;
         item.onclick = (e) => {

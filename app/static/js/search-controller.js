@@ -1,3 +1,6 @@
+// ========================================================
+// FILE: app/static/js/search-controller.js
+// ========================================================
 /**
  * @fileoverview Контроллер быстрого глобального поиска файлов.
  * @module searchController
@@ -5,6 +8,15 @@
 
 import { state } from './state.js';
 import { selectFile } from './tree-controller.js';
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
 export function initSearch() {
     const input = document.getElementById('global-search-input');
@@ -22,15 +34,15 @@ export function initSearch() {
         }
 
         if (clearBtn) clearBtn.style.display = 'block';
-        const matches = state.projectFiles.filter(f => 
+        const matches = state.projectFiles.filter(f =>
             f.name.toLowerCase().includes(q) || f.id.toLowerCase().includes(q)
         );
 
         dropdown.innerHTML = matches.map(f => `
-            <div class="search-item" data-id="${f.id}">
+            <div class="search-item" data-id="${escapeHtml(f.id)}">
                 <div>
-                    <div style="font-weight:600;color:#fff;">${f.name}</div>
-                    <div style="font-size:11px;color:#64748b;">${f.id}</div>
+                    <div style="font-weight:600;color:#fff;">${escapeHtml(f.name)}</div>
+                    <div style="font-size:11px;color:#64748b;">${escapeHtml(f.id)}</div>
                 </div>
                 <div>${f.lines} loc</div>
             </div>

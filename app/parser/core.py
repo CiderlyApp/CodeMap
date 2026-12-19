@@ -283,42 +283,30 @@ class CodeDependencyParser:
             return get_transitive_related_nodes(start_node, self.nodes, self.edges)
 
     def get_smart_bundle(
-        self,
-        start_node: str,
-        max_depth: int = 4,
-        pinned_nodes: Optional[List[str]] = None,
-    ) -> List[str]:
-        """
-        Формирует изолированный состав Бандла без транзитивного захвата всего проекта через роутеры.
-
-        :param start_node: Корневой файл бандла (``rel_path``).
-        :type start_node: str
-        :param max_depth: Максимальная глубина транзитивных импортов.
-        :type max_depth: int
-        :param pinned_nodes: Список закрепленных пользователем файлов.
-        :type pinned_nodes: Optional[List[str]]
-        :return: Упорядоченный список ``rel_path`` файлов бандла.
-        :rtype: List[str]
-        """
-        with self._lock:
-            return compute_smart_bundle(
-                start_node=start_node,
-                nodes=self.nodes,
-                edges=self.edges,
-                max_depth=max_depth,
-                pinned_nodes=pinned_nodes,
-            )
+            self,
+            start_node: str,
+            max_depth: Optional[int] = None,
+            pinned_nodes: Optional[List[str]] = None,
+        ) -> List[str]:
+            """Формирует изолированный состав бандла (файл + все зависимости, включая pinned)."""
+            with self._lock:
+                return compute_smart_bundle(
+                    start_node=start_node,
+                    nodes=self.nodes,
+                    edges=self.edges,
+                    max_depth=max_depth,
+                    pinned_nodes=pinned_nodes,
+                )
 
     def get_snapshot(self) -> Dict[str, Any]:
-        """
-        Возвращает потокобезопасный снимок графа (узлы, рёбра, циклы).
-
-        :return: Словарь с ключами ``nodes``, ``edges``, ``circular_edges``.
-        :rtype: Dict[str, Any]
-        """
+        """Возвращает потокобезопасный снимок графа без абсолютных путей хоста ``path``."""
         with self._lock:
+            safe_nodes = [
+                {k: v for k, v in node.items() if k != "path"}
+                for node in self.nodes.values()
+            ]
             return {
-                "nodes": list(self.nodes.values()),
+                "nodes": safe_nodes,
                 "edges": list(self.edges),
                 "circular_edges": list(self.circular_edges),
             }

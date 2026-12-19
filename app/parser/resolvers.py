@@ -2,7 +2,7 @@
 Модуль разрешения строковых спецификаторов импорта в физические файлы проекта.
 
 Отвечает за нормализацию путей, защиту от выхода за пределы песочницы (Path Traversal),
-классификацию архитектурных слоев и разрешение путей для JS/TS, Python и Dart.
+классификацию архитектурных слоёв и разрешение путей для JS/TS, Python и Dart.
 """
 
 from __future__ import annotations
@@ -13,50 +13,23 @@ from typing import Dict, List, Optional
 
 
 class PathResolver:
-    """
-    Резолвер путей импортов и классификатор архитектурных групп внутри ``root_dir``.
-
-    :ivar root_dir: Абсолютный путь к корневой директории всех проектов.
-    :vartype root_dir: str
-    """
+    """Резолвер путей импортов и классификатор архитектурных групп внутри ``root_dir``."""
 
     def __init__(self, root_dir: str) -> None:
-        """
-        Инициализирует резолвер путей.
-
-        :param root_dir: Корневая директория проектов.
-        :type root_dir: str
-        """
         self.root_dir: str = os.path.abspath(root_dir)
         self._dart_package_names: Dict[str, Optional[str]] = {}
 
     def clear_state(self) -> None:
-        """
-        Очищает внутренний кэш имен пакетов ``pubspec.yaml`` перед новым сканированием.
-        """
+        """Очищает кэш имён пакетов ``pubspec.yaml`` перед новым сканированием."""
         self._dart_package_names.clear()
 
     @staticmethod
     def normalize_path(path_str: str) -> str:
-        """
-        Приводит разделители пути к единому POSIX-формату ``/``.
-
-        :param path_str: Исходная строка пути.
-        :type path_str: str
-        :return: Нормализованный путь.
-        :rtype: str
-        """
+        """Приводит разделители пути к POSIX-формату ``/``."""
         return path_str.replace("\\", "/")
 
     def is_safe_path(self, target_path: str) -> bool:
-        """
-        Проверяет, что реальный путь файла находится строго внутри ``self.root_dir``.
-
-        :param target_path: Проверяемый путь.
-        :type target_path: str
-        :return: ``True``, если путь безопасен, иначе ``False``.
-        :rtype: bool
-        """
+        """Проверяет, что реальный путь файла находится строго внутри ``self.root_dir``."""
         try:
             real_root = os.path.realpath(self.root_dir)
             real_target = os.path.realpath(target_path)
@@ -65,14 +38,7 @@ class PathResolver:
             return False
 
     def get_group(self, filepath: str) -> str:
-        """
-        Определяет архитектурный слой (группу) файла на основе первого маркера в пути.
-
-        :param filepath: Абсолютный путь к файлу.
-        :type filepath: str
-        :return: Идентификатор слоя (например, ``project/screens/home``) или имя проекта.
-        :rtype: str
-        """
+        """Определяет архитектурный слой (группу) файла на основе первого маркера в пути."""
         if not self.is_safe_path(filepath):
             return "root"
 
@@ -92,18 +58,7 @@ class PathResolver:
         return "root"
 
     def resolve_import(self, current_file: str, ext: str, import_spec: str) -> Optional[str]:
-        """
-        Универсальная точка входа для разрешения импорта в зависимости от типа файла.
-
-        :param current_file: Абсолютный путь к файлу, содержащему импорт.
-        :type current_file: str
-        :param ext: Расширение файла (с точкой).
-        :type ext: str
-        :param import_spec: Строка спецификатора импорта.
-        :type import_spec: str
-        :return: Относительный нормализованный путь к целевому файлу или ``None``.
-        :rtype: Optional[str]
-        """
+        """Универсальная точка входа для разрешения импорта в зависимости от типа файла."""
         if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"):
             return self.resolve_js_path(current_file, import_spec)
         if ext == ".py":
@@ -111,27 +66,20 @@ class PathResolver:
         if ext == ".dart":
             return self.resolve_dart_path(current_file, import_spec)
         return None
-    
+
     def resolve_js_path(self, current_file: str, import_str: str) -> Optional[str]:
         """
-        Разрешает пути JavaScript/TypeScript импортов.
-
-        Поддерживает:
+        Разрешает локальные JS/TS-импорты:
         - Относительные пути (``./state.js``, ``../data.js``).
         - Алиасы ``@/`` и ``~/`` (в ``src/``, ``app/`` и корне проекта).
-        - Веб-пути статики (``/static/js/...``, ``static/js/...``).
+        - Абсолютные веб-пути статики внутри текущего проекта (``/static/js/...``).
 
-        :param current_file: Абсолютный путь к исходному файлу.
-        :type current_file: str
-        :param import_str: Строка спецификатора импорта.
-        :type import_str: str
-        :return: Относительный нормализованный путь к целевому файлу или ``None``.
-        :rtype: Optional[str]
+        Голые имена внешних npm-пакетов (``react``, ``vitest``, ``path``) игнорируются,
+        чтобы не создавать ложных связей с локальными файлами.
         """
         if not import_str:
             return None
 
-        # Отбрасываем query-параметры кэш-бастинга (например, './state.js?v=1.2')
         clean_import = import_str.split("?")[0].split("#")[0].strip()
         if not clean_import:
             return None
@@ -157,15 +105,10 @@ class PathResolver:
             candidates_base.extend([
                 os.path.join(project_root, sub_path),
                 os.path.join(project_root, "app", sub_path),
-                os.path.join(self.root_dir, sub_path),
             ])
         else:
-            # Проверка локального модуля в той же папке или от корня проекта
-            candidates_base.extend([
-                os.path.join(os.path.dirname(current_file), clean_import),
-                os.path.join(project_root, clean_import),
-                os.path.join(project_root, "src", clean_import),
-            ])
+            # Внешние/голые пакеты (node:*, react, vitest, etc.) не привязываем к локальным файлам
+            return None
 
         extensions = (
             "", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
@@ -182,16 +125,7 @@ class PathResolver:
         return None
 
     def resolve_py_path(self, current_file: str, import_spec: str) -> Optional[str]:
-        """
-        Сопоставляет импорты Python (абсолютные и относительные) с модулями на диске.
-
-        :param current_file: Абсолютный путь к исходному файлу Python.
-        :type current_file: str
-        :param import_spec: Строка импорта.
-        :type import_spec: str
-        :return: Относительный нормализованный путь к модулю или пакету.
-        :rtype: Optional[str]
-        """
+        """Сопоставляет импорты Python (абсолютные и относительные) с модулями на диске."""
         if not import_spec:
             return None
 
@@ -214,7 +148,7 @@ class PathResolver:
             else:
                 possible_paths.append(os.path.join(base_dir, "__init__.py"))
         else:
-            for root_candidate in (project_root, os.path.join(project_root, "src"), os.path.dirname(current_file)):
+            for root_candidate in (project_root, os.path.join(project_root, "src")):
                 possible_paths.append(os.path.join(root_candidate, *parts) + ".py")
                 possible_paths.append(os.path.join(root_candidate, *parts, "__init__.py"))
 
@@ -224,14 +158,7 @@ class PathResolver:
         return None
 
     def _get_dart_package_name(self, project_root: str) -> Optional[str]:
-        """
-        Читает и кэширует имя Dart-проекта из ``pubspec.yaml``.
-
-        :param project_root: Абсолютный путь к корню проекта.
-        :type project_root: str
-        :return: Имя пакета или ``None``.
-        :rtype: Optional[str]
-        """
+        """Читает и кэширует имя Dart-проекта из ``pubspec.yaml``."""
         if project_root in self._dart_package_names:
             return self._dart_package_names[project_root]
 
@@ -252,16 +179,7 @@ class PathResolver:
         return pkg_name
 
     def resolve_dart_path(self, current_file: str, import_str: str) -> Optional[str]:
-        """
-        Разрешает пути зависимостей Dart/Flutter с фильтрацией внешних пакетов и чанков l10n.
-
-        :param current_file: Абсолютный путь к ``.dart`` файлу.
-        :type current_file: str
-        :param import_str: Строка спецификатора импорта.
-        :type import_str: str
-        :return: Относительный нормализованный путь к файлу или ``None``.
-        :rtype: Optional[str]
-        """
+        """Разрешает пути зависимостей Dart/Flutter с фильтрацией внешних пакетов."""
         if not import_str or import_str.startswith(("package:flutter/", "dart:")):
             return None
 

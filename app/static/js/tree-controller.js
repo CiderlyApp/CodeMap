@@ -1,6 +1,5 @@
 /**
- * @fileoverview Дерево файлов: отображение структуры каталогов, выбор узлов,
- * фильтрация сирот и мгновенная подсветка закрепленных (PINNED) файлов.
+ * @fileoverview Дерево файлов: структура каталогов, выбор узлов, фильтрация сирот и пины бандла.
  * @module treeController
  */
 
@@ -8,12 +7,15 @@ import { state } from './state.js';
 import { renderGraph, centerNode } from './canvas-controller.js';
 import { openInspector, ensureDrawerOpen, toggleCustomContextFile } from './inspector-controller.js';
 
-/**
- * Обновляет визуальное состояние иконок пина и строк в левом дереве файлов
- * без полной перестройки DOM-дерева (сохраняя текущую позицию прокрутки).
- *
- * @returns {void}
- */
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 export function updateTreePinStates() {
     const pinnedSet = state.customContextFiles || new Set();
 
@@ -39,19 +41,17 @@ export function updateTreePinStates() {
     });
 }
 
-/**
- * Полностью инициализирует и отрисовывает левое дерево файлов по папкам.
- *
- * @returns {void}
- */
 export function initTree() {
     const container = document.getElementById('project-tree-view');
     if (!container) return;
     container.innerHTML = '';
 
+    const validIds = new Set(state.projectFiles.map(f => f.id));
     const connectedNodeIds = new Set();
     state.projectFiles.forEach(f => {
         (f.dependencies || []).forEach(dep => {
+            if (!state.activeEdgeTypes.has(dep.type || 'import')) return;
+            if (!validIds.has(dep.target) || dep.target === f.id) return;
             connectedNodeIds.add(f.id);
             connectedNodeIds.add(dep.target);
         });
@@ -75,7 +75,7 @@ export function initTree() {
         folderEl.innerHTML = `
             <span class="arrow-toggle">▾</span>
             <span>📂</span>
-            <span style="font-weight:600;">${folderName}</span>
+            <span style="font-weight:600;">${escapeHtml(folderName)}</span>
             <span style="font-size:10px; color:#64748b; margin-left:auto;">${files.length}</span>
         `;
 
@@ -107,7 +107,7 @@ export function initTree() {
 
             item.innerHTML = `
                 <span class="tree-icon">📄</span>
-                <span class="tree-label">${file.name}</span>
+                <span class="tree-label">${escapeHtml(file.name)}</span>
                 ${file.isOrphan ? '<span class="orphan-badge">orphan</span>' : ''}
                 <button class="btn-tree-pin ${isPinned ? 'active' : ''}" title="Добавить / убрать файл из бандла (PIN)">📌</button>
             `;
@@ -117,7 +117,6 @@ export function initTree() {
                 pinBtn.onclick = (ev) => {
                     ev.stopPropagation();
                     toggleCustomContextFile(file.id);
-                    updateTreePinStates();
                 };
             }
 
@@ -135,18 +134,10 @@ export function initTree() {
     updateTreePinStates();
 }
 
-/**
- * Выбирает файл в дереве, обновляет инспектор и перерисовывает граф.
- *
- * @param {string} fileId - Идентификатор выбираемого файла.
- * @param {boolean} [shouldCenter=false] - Центрировать ли камеру на узле.
- * @returns {void}
- */
 export function selectFile(fileId, shouldCenter = false) {
     state.selectedFileId = fileId;
     state.isOverviewMode = false;
     state.focusFiles = new Set([fileId]);
-    state.excludedContextFiles.clear();
 
     ensureDrawerOpen();
     openInspector(fileId);

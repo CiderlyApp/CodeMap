@@ -1,3 +1,6 @@
+// ========================================================
+// FILE: app/static/js/graph-engine.js
+// ========================================================
 /**
  * @fileoverview Алгоритмический движок графа: расчет топологии, маршрутизация рёбер
  * с обходом препятствий (карточек файлов), раскладки режимов и архитектурные метрики.
@@ -8,18 +11,12 @@
 export const CARD_W = 180;
 export const CARD_H = 68;
 const CARD_PADDING_SAFETY = 12;
+const EPS = 1e-9;
 
 // =============================================================================
 // 1. АРХИТЕКТУРНЫЕ МЕТРИКИ И АНАЛИЗ ГРАФА
 // =============================================================================
 
-/**
- * Вычисляет архитектурные метрики графа зависимостей.
- *
- * @param {Array<import('./data.js').CodeFileNode>} files - Массив файлов проекта.
- * @param {Set<string>} [activeEdgeTypes] - Активные типы связей для фильтрации.
- * @returns {Object} Объект рассчитанных метрик проекта.
- */
 export function computeGraphMetrics(files, activeEdgeTypes = null) {
     const fileMap = new Map(files.map(f => [f.id, f]));
     const inDegreeMap = new Map(files.map(f => [f.id, 0]));
@@ -50,17 +47,14 @@ export function computeGraphMetrics(files, activeEdgeTypes = null) {
         });
     });
 
-    // Поиск изолированных файлов (сирот)
     const isolatedFiles = files.filter(f => {
         return (inDegreeMap.get(f.id) === 0) && (outDegreeMap.get(f.id) === 0);
     }).map(f => f.id);
 
-    // Расчет плотности направленного графа: |E| / (|V| * (|V| - 1))
     const n = files.length;
     const maxPossibleEdges = n > 1 ? n * (n - 1) : 1;
     const density = n > 1 ? (totalConfirmedEdges / maxPossibleEdges) : 0;
 
-    // Поиск циклических компонент (Tarjan's SCC)
     const sccs = findStronglyConnectedComponents(files, activeEdgeTypes);
     const cycles = sccs.filter(comp => comp.length > 1);
 
@@ -77,13 +71,6 @@ export function computeGraphMetrics(files, activeEdgeTypes = null) {
     };
 }
 
-/**
- * Алгоритм Тарьяна для поиска сильно связных компонент (SCC) и обнаружения циклов.
- *
- * @param {Array<import('./data.js').CodeFileNode>} files - Узлы проекта.
- * @param {Set<string>} [activeEdgeTypes] - Фильтр типов связей.
- * @returns {string[][]} Список компонент связности.
- */
 export function findStronglyConnectedComponents(files, activeEdgeTypes = null) {
     const fileMap = new Map(files.map(f => [f.id, f]));
     let index = 0;
@@ -145,55 +132,53 @@ export function findStronglyConnectedComponents(files, activeEdgeTypes = null) {
 // 2. МАРШРУТИЗАЦИЯ РЁБЕР БЕЗ ПЕРЕСЕЧЕНИЯ КАРТОЧЕК
 // =============================================================================
 
-/**
- * Проверяет геометрическое пересечение отрезка (p1->p2) с прямоугольником (AABB).
- *
- * @param {{x: number, y: number}} p1 - Начало отрезка.
- * @param {{x: number, y: number}} p2 - Конец отрезка.
- * @param {{x: number, y: number, width: number, height: number}} rect - Прямоугольник.
- * @param {number} [pad=0] - Защитный отступ вокруг прямоугольника.
- * @returns {boolean} True, если отрезок пересекает прямоугольник.
- */
 export function segmentIntersectsRect(p1, p2, rect, pad = 0) {
     const minX = rect.x - pad;
     const maxX = rect.x + rect.width + pad;
     const minY = rect.y - pad;
     const maxY = rect.y + rect.height + pad;
 
-    // Быстрая отсечка по AABB отрезка
     if (Math.max(p1.x, p2.x) < minX || Math.min(p1.x, p2.x) > maxX) return false;
     if (Math.max(p1.y, p2.y) < minY || Math.min(p1.y, p2.y) > maxY) return false;
 
-    // Внутренняя точка
     if (p1.x >= minX && p1.x <= maxX && p1.y >= minY && p1.y <= maxY) return true;
     if (p2.x >= minX && p2.x <= maxX && p2.y >= minY && p2.y <= maxY) return true;
 
-    // Проверка пересечения с четырьмя сторонами
-    const leftIntersect = lineSegmentsIntersect(p1.x, p1.y, p2.x, p2.y, minX, minY, minX, maxY);
-    if (leftIntersect) return true;
-    const rightIntersect = lineSegmentsIntersect(p1.x, p1.y, p2.x, p2.y, maxX, minY, maxX, maxY);
-    if (rightIntersect) return true;
-    const topIntersect = lineSegmentsIntersect(p1.x, p1.y, p2.x, p2.y, minX, minY, maxX, minY);
-    if (topIntersect) return true;
-    const bottomIntersect = lineSegmentsIntersect(p1.x, p1.y, p2.x, p2.y, minX, maxY, maxX, maxY);
-    if (bottomIntersect) return true;
+    if (lineSegmentsIntersect(p1.x, p1.y, p2.x, p2.y, minX, minY, minX, maxY)) return true;
+    if (lineSegmentsIntersect(p1.x, p1.y, p2.x, p2.y, maxX, minY, maxX, maxY)) return true;
+    if (lineSegmentsIntersect(p1.x, p1.y, p2.x, p2.y, minX, minY, maxX, minY)) return true;
+    if (lineSegmentsIntersect(p1.x, p1.y, p2.x, p2.y, minX, maxY, maxX, maxY)) return true;
 
     return false;
 }
 
-function lineSegmentsIntersect(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y) {
-    const s1x = p1x - p0x;
-    const s1y = p1y - p0y;
-    const s2x = p3x - p2x;
-    const s2y = p3y - p2y;
-    const s = (-s1y * (p0x - p2x) + s1x * (p0y - p2y)) / (-s2x * s1y + s1x * s2y);
-    const t = (s2x * (p0y - p2y) - s2y * (p0x - p2x)) / (-s2x * s1y + s1x * s2y);
-    return s >= 0 && s <= 1 && t >= 0 && t <= 1;
+function onSegment(px, py, qx, qy, rx, ry) {
+    return (
+        qx <= Math.max(px, rx) + EPS && qx + EPS >= Math.min(px, rx) &&
+        qy <= Math.max(py, ry) + EPS && qy + EPS >= Math.min(py, ry)
+    );
 }
 
-/**
- * Точка пересечения луча из центра прямоугольника с его границей.
- */
+function orientation(px, py, qx, qy, rx, ry) {
+    const val = (qy - py) * (rx - qx) - (qx - px) * (ry - qy);
+    if (Math.abs(val) < EPS) return 0;
+    return val > 0 ? 1 : 2;
+}
+
+function lineSegmentsIntersect(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y) {
+    const o1 = orientation(p0x, p0y, p1x, p1y, p2x, p2y);
+    const o2 = orientation(p0x, p0y, p1x, p1y, p3x, p3y);
+    const o3 = orientation(p2x, p2y, p3x, p3y, p0x, p0y);
+    const o4 = orientation(p2x, p2y, p3x, p3y, p1x, p1y);
+
+    if (o1 !== o2 && o3 !== o4) return true;
+    if (o1 === 0 && onSegment(p0x, p0y, p2x, p2y, p1x, p1y)) return true;
+    if (o2 === 0 && onSegment(p0x, p0y, p3x, p3y, p1x, p1y)) return true;
+    if (o3 === 0 && onSegment(p2x, p2y, p0x, p0y, p3x, p3y)) return true;
+    if (o4 === 0 && onSegment(p2x, p2y, p1x, p1y, p3x, p3y)) return true;
+    return false;
+}
+
 export function getRectIntersection(rect, targetX, targetY) {
     const cx = rect.x + rect.width / 2;
     const cy = rect.y + rect.height / 2;
@@ -207,23 +192,10 @@ export function getRectIntersection(rect, targetX, targetY) {
     const absDx = Math.abs(dx);
     const absDy = Math.abs(dy);
 
-    let scale;
-    if (absDx * hh > absDy * hw) {
-        scale = hw / absDx;
-    } else {
-        scale = hh / absDy;
-    }
-
+    const scale = (absDx * hh > absDy * hw) ? (hw / absDx) : (hh / absDy);
     return { x: cx + dx * scale, y: cy + dy * scale };
 }
 
-/**
- * Проверяет, пересекает ли полилиния пути хотя бы одну карточку препятствия.
- *
- * @param {Array<{x: number, y: number}>} points - Точки пути.
- * @param {Array<{x: number, y: number, width: number, height: number}>} obstacleRects - Карточки.
- * @returns {boolean} True, если зафиксировано пересечение с карточкой.
- */
 export function checkPathIntersectsObstacles(points, obstacleRects) {
     for (let i = 0; i < points.length - 1; i++) {
         const p1 = points[i];
@@ -237,33 +209,19 @@ export function checkPathIntersectsObstacles(points, obstacleRects) {
     return false;
 }
 
-/**
- * Маршрутизирует ребро с обходом прямоугольников карточек через выделенные каналы.
- *
- * @param {{x: number, y: number, width: number, height: number}} srcRect - Исходная карточка.
- * @param {{x: number, y: number, width: number, height: number}} tgtRect - Целевая карточка.
- * @param {Array<{x: number, y: number, width: number, height: number}>} allObstacleRects - Все карточки на холсте.
- * @param {number} [parallelIndex=0] - Смещение для параллельных рёбер.
- * @returns {string} SVG path data (d-атрибут).
- */
 export function routeEdgeAvoidCards(srcRect, tgtRect, allObstacleRects, parallelIndex = 0) {
     const srcCenter = { x: srcRect.x + srcRect.width / 2, y: srcRect.y + srcRect.height / 2 };
     const tgtCenter = { x: tgtRect.x + tgtRect.width / 2, y: tgtRect.y + tgtRect.height / 2 };
 
-    // Смещение параллельных рёбер на портах
     const portOffset = parallelIndex * 9;
 
-    let start = getRectIntersection(srcRect, tgtCenter.x, tgtCenter.y + portOffset);
-    let end = getRectIntersection(tgtRect, srcCenter.x, srcCenter.y + portOffset);
+    const start = getRectIntersection(srcRect, tgtCenter.x, tgtCenter.y + portOffset);
+    const end = getRectIntersection(tgtRect, srcCenter.x, srcCenter.y + portOffset);
 
-    // Препятствия — все карточки, кроме истока и цели
     const obstacles = allObstacleRects.filter(r => r !== srcRect && r !== tgtRect);
+    const collidingObstacles = obstacles.filter(obs => segmentIntersectsRect(start, end, obs, CARD_PADDING_SAFETY));
 
-    // 1. Проверяем прямой отрезок
-    const directIntersects = obstacles.some(obs => segmentIntersectsRect(start, end, obs, CARD_PADDING_SAFETY));
-
-    if (!directIntersects) {
-        // Прямой путь свободен — строим гладкую кубическую кривую
+    if (collidingObstacles.length === 0) {
         const dx = end.x - start.x;
         const dy = end.y - start.y;
         const dist = Math.hypot(dx, dy);
@@ -279,10 +237,6 @@ export function routeEdgeAvoidCards(srcRect, tgtRect, allObstacleRects, parallel
         return `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
     }
 
-    // 2. Прямой путь пересекает карточки — генерируем ортогональный обход через каналы (Waypoints)
-    const collidingObstacles = obstacles.filter(obs => segmentIntersectsRect(start, end, obs, CARD_PADDING_SAFETY));
-
-    // Находим экстремумы карточек-препятствий
     let minObsY = Infinity;
     let maxObsY = -Infinity;
     collidingObstacles.forEach(obs => {
@@ -290,33 +244,44 @@ export function routeEdgeAvoidCards(srcRect, tgtRect, allObstacleRects, parallel
         maxObsY = Math.max(maxObsY, obs.y + obs.height + CARD_PADDING_SAFETY);
     });
 
-    // Определяем, куда выгоднее обойти: сверху или снизу
-    const routeAboveY = minObsY - 20 - Math.abs(portOffset);
-    const routeBelowY = maxObsY + 20 + Math.abs(portOffset);
+    const computeBypassY = (extraClearance) => {
+        const routeAboveY = minObsY - 20 - extraClearance;
+        const routeBelowY = maxObsY + 20 + extraClearance;
+        const costAbove = Math.abs(start.y - routeAboveY) + Math.abs(end.y - routeAboveY);
+        const costBelow = Math.abs(start.y - routeBelowY) + Math.abs(end.y - routeBelowY);
+        return costAbove <= costBelow ? routeAboveY : routeBelowY;
+    };
 
-    const costAbove = Math.abs(start.y - routeAboveY) + Math.abs(end.y - routeAboveY);
-    const costBelow = Math.abs(start.y - routeBelowY) + Math.abs(end.y - routeBelowY);
-    const bypassY = costAbove <= costBelow ? routeAboveY : routeBelowY;
+    const spanX = end.x - start.x;
+    const direction = spanX >= 0 ? 1 : -1;
+    const cornerOffset = Math.min(Math.abs(spanX) * 0.25, 40) * direction;
+    const wp1X = start.x + cornerOffset;
+    const wp2X = end.x - cornerOffset;
 
-    // Путевые точки ортогонального обхода с закруглением
-    const midX1 = start.x + (end.x - start.x) * 0.2;
-    const midX2 = start.x + (end.x - start.x) * 0.8;
+    let bypassY = computeBypassY(Math.abs(portOffset));
+    for (let attempt = 0; attempt < 4; attempt++) {
+        const candidatePath = [
+            start,
+            { x: wp1X, y: bypassY },
+            { x: wp2X, y: bypassY },
+            end
+        ];
+        if (!checkPathIntersectsObstacles(candidatePath, obstacles)) break;
+        bypassY = computeBypassY(Math.abs(portOffset) + (attempt + 1) * 32);
+    }
 
-    return `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${start.x.toFixed(1)} ${bypassY.toFixed(1)}, ${midX1.toFixed(1)} ${bypassY.toFixed(1)} T ${midX2.toFixed(1)} ${bypassY.toFixed(1)} T ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
+    return [
+        `M ${start.x.toFixed(1)} ${start.y.toFixed(1)}`,
+        `Q ${start.x.toFixed(1)} ${bypassY.toFixed(1)}, ${wp1X.toFixed(1)} ${bypassY.toFixed(1)}`,
+        `L ${wp2X.toFixed(1)} ${bypassY.toFixed(1)}`,
+        `Q ${end.x.toFixed(1)} ${bypassY.toFixed(1)}, ${end.x.toFixed(1)} ${end.y.toFixed(1)}`
+    ].join(' ');
 }
 
 // =============================================================================
 // 3. РАСКЛАДКА РЕЖИМА 1 — «КАРТА ПРОЕКТА» (FOLDER CLUSTERS)
 // =============================================================================
 
-/**
- * Раскладка файлов по кластерам директорий с поддержкой сворачивания папок.
- *
- * @param {Array<import('./data.js').CodeFileNode>} files - Все файлы проекта.
- * @param {Set<string>} visibleNodeIds - Видимые файлы.
- * @param {Set<string>} collapsedFolders - Список свернутых папок.
- * @returns {Object} Кластеры и вычисленные позиции узлов.
- */
 export function computeGraphLayout(files, visibleNodeIds, collapsedFolders = new Set()) {
     const activeFiles = files.filter(f => visibleNodeIds.has(f.id));
     const foldersMap = new Map();
@@ -339,7 +304,6 @@ export function computeGraphLayout(files, visibleNodeIds, collapsedFolders = new
     foldersMap.forEach((folderFiles, folderName) => {
         const isCollapsed = collapsedFolders.has(folderName);
         if (isCollapsed) {
-            // Свернутый кластер представлен компактным блоком
             clusterBoxes.push({
                 folderName,
                 folderFiles,
@@ -384,7 +348,6 @@ export function computeGraphLayout(files, visibleNodeIds, collapsedFolders = new
         columnY[colIdx] = curY + box.height + CLUSTER_MARGIN;
 
         if (box.isCollapsed) {
-            // Для всех файлов свернутой папки позиция перенаправляется на сам свернутый кластер
             box.folderFiles.forEach(file => {
                 nodePositions.set(file.id, {
                     x: box.x,
@@ -432,20 +395,6 @@ export function computeGraphLayout(files, visibleNodeIds, collapsedFolders = new
 // 4. РАСКЛАДКА РЕЖИМА 2 — «СЛОЕВОЙ ГРАФ» (LAYERED EGO-GRAPH)
 // =============================================================================
 
-/**
- * Рассчитывает слоевую раскладку для выбранного опорного узла:
- * Уровень 0: Выбранный узел (в центре).
- * Уровни -1, -2: Восходящие зависимости (Upstream / кто использует).
- * Уровни +1, +2: Нисходящие зависимости (Downstream / кого использует).
- *
- * Гарантия: каждый узел присутствует строго один раз независимо от количества связей.
- *
- * @param {string} rootId - Идентификатор центрального узла.
- * @param {Array<import('./data.js').CodeFileNode>} files - Все файлы проекта.
- * @param {number} [maxDepth=2] - Глубина поиска.
- * @param {Set<string>} [activeEdgeTypes] - Фильтр типов связей.
- * @returns {Object} Позиции узлов и список связей подграфа.
- */
 export function computeLayeredGraphLayout(rootId, files, maxDepth = 2, activeEdgeTypes = null) {
     const fileMap = new Map(files.map(f => [f.id, f]));
     if (!fileMap.has(rootId)) {
@@ -473,7 +422,6 @@ export function computeLayeredGraphLayout(rootId, files, maxDepth = 2, activeEdg
     const nodeLayer = new Map();
     nodeLayer.set(rootId, 0);
 
-    // BFS Upstream (Слева: отрицательные уровни -1, -2)
     let upQueue = [rootId];
     for (let d = 1; d <= maxDepth; d++) {
         const nextQueue = [];
@@ -488,7 +436,6 @@ export function computeLayeredGraphLayout(rootId, files, maxDepth = 2, activeEdg
         upQueue = nextQueue;
     }
 
-    // BFS Downstream (Справа: положительные уровни +1, +2)
     let downQueue = [rootId];
     for (let d = 1; d <= maxDepth; d++) {
         const nextQueue = [];
@@ -512,7 +459,6 @@ export function computeLayeredGraphLayout(rootId, files, maxDepth = 2, activeEdg
         layersMap.get(layer).push(id);
     });
 
-    // Сортировка слоев от отрицательных (слева) к положительным (справа)
     const sortedLayers = Array.from(layersMap.keys()).sort((a, b) => a - b);
     const nodePositions = new Map();
 
@@ -540,7 +486,6 @@ export function computeLayeredGraphLayout(rootId, files, maxDepth = 2, activeEdg
         });
     });
 
-    // Формирование связей только между отображаемыми узлами
     const visibleEdges = [];
     visibleNodeIds.forEach(srcId => {
         (forwardAdjacency.get(srcId) || []).forEach(({ target, type }) => {
@@ -557,28 +502,18 @@ export function computeLayeredGraphLayout(rootId, files, maxDepth = 2, activeEdg
 // 5. РАСКЛАДКА РЕЖИМА 3 — «СВОБОДНЫЙ ГРАФ» (FORCE-DIRECTED)
 // =============================================================================
 
-/**
- * Выполняет физическую итерацию силовой симуляции графа (Force-Directed Step)
- * с учетом габаритов карточек (CARD_W, CARD_H) и предотвращением наложения.
- *
- * @param {Array<{id: string, x: number, y: number}>} nodes - Узлы с координатами.
- * @param {Array<{from: string, to: string}>} edges - Рёбра графа.
- * @param {number} [iterations=40] - Количество шагов симуляции.
- * @returns {Map<string, {x: number, y: number, width: number, height: number}>} Позиции узлов.
- */
 export function simulateForceLayout(nodes, edges, iterations = 40) {
     const positions = new Map();
     nodes.forEach(n => {
         positions.set(n.id, { x: n.x || (Math.random() * 800), y: n.y || (Math.random() * 600) });
     });
 
-    const k = 220; // Оптимальное расстояние между узлами
+    const k = 220;
 
     for (let iter = 0; iter < iterations; iter++) {
         const forces = new Map();
         nodes.forEach(n => forces.set(n.id, { fx: 0, fy: 0 }));
 
-        // 1. Силы взаимного отталкивания карточек (Кулоновское отталкивание + AABB коллизии)
         for (let i = 0; i < nodes.length; i++) {
             for (let j = i + 1; j < nodes.length; j++) {
                 const u = nodes[i].id;
@@ -586,11 +521,10 @@ export function simulateForceLayout(nodes, edges, iterations = 40) {
                 const p1 = positions.get(u);
                 const p2 = positions.get(v);
 
-                let dx = p1.x - p2.x;
-                let dy = p1.y - p2.y;
-                let dist = Math.hypot(dx, dy) || 1;
+                const dx = p1.x - p2.x;
+                const dy = p1.y - p2.y;
+                const dist = Math.hypot(dx, dy) || 1;
 
-                // Усиленное отталкивание при наложении карточек
                 const minDistanceX = CARD_W + 30;
                 const minDistanceY = CARD_H + 30;
                 let repFactor = (k * k) / dist;
@@ -609,7 +543,6 @@ export function simulateForceLayout(nodes, edges, iterations = 40) {
             }
         }
 
-        // 2. Силы притяжения вдоль рёбер (Закон Гука)
         edges.forEach(e => {
             const p1 = positions.get(e.from);
             const p2 = positions.get(e.to);
@@ -629,7 +562,6 @@ export function simulateForceLayout(nodes, edges, iterations = 40) {
             forces.get(e.to).fy += fy;
         });
 
-        // 3. Интегрирование смещений с затуханием (Damping)
         const temperature = Math.max(0.1, 1.0 - (iter / iterations));
         nodes.forEach(n => {
             const f = forces.get(n.id);
@@ -656,9 +588,6 @@ export function simulateForceLayout(nodes, edges, iterations = 40) {
 // 6. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
 // =============================================================================
 
-/**
- * Вычисляет подграф бандла: все узлы и рёбра между ними с фильтрацией типов.
- */
 export function computeBundleSubgraph(allFiles, bundleFileIds, activeEdgeTypes = null) {
     const visibleNodes = new Set(bundleFileIds);
     const visibleEdges = [];

@@ -1,7 +1,5 @@
 /**
  * @fileoverview Главный контроллер и точка входа приложения CodeMap.
- * Координирует переключение 4 режимов визуализации, фильтры связей и Bundle.
- *
  * @module app
  */
 
@@ -34,6 +32,7 @@ import {
 } from './project-controller.js';
 import { initSettingsModal } from './settings-controller.js';
 import { initSearch } from './search-controller.js';
+import { mountRescanProjectButton } from './project-scanner.js';
 
 document.addEventListener('DOMContentLoaded', async () => {
     try {
@@ -42,6 +41,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         initViewModeSwitcher();
         initEdgeTypeFilters();
         initLayeredControls();
+        mountRescanProjectButton(handleRescanResult, () => state.ignoreSettings);
         updateCandidates();
         renderGraph(selectFile);
 
@@ -57,9 +57,57 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 });
 
-/**
- * Инициализирует переключатель 4 режимов визуализации.
- */
+function mapServerGraphToFiles(data) {
+    const edgesBySource = new Map();
+    (data.edges || []).forEach(e => {
+        if (!edgesBySource.has(e.from)) edgesBySource.set(e.from, []);
+        edgesBySource.get(e.from).push({
+            target: e.to,
+            type: e.type || 'import',
+            statement: e.to
+        });
+    });
+
+    const mappedFiles = (data.nodes || []).map(n => {
+        const parts = n.id.split('/');
+        const folder = parts.length > 1 ? parts.slice(0, -1).join('/') : 'root';
+        const isTest = /(?:^|\/)(?:tests?|__tests__)\/|\.test\.|_test\.|^test_/.test(n.id);
+        return {
+            id: n.id,
+            name: n.label,
+            folder,
+            role: isTest ? 'test suite' : 'module',
+            lines: n.lines || 1,
+            language: n.ext === '.py' ? 'Python' : n.ext === '.dart' ? 'Dart' : 'TypeScript/JS',
+            tags: [n.ext ? n.ext.replace('.', '').toUpperCase() : 'CODE'],
+            exports: n.exports || [],
+            content: n.content || '',
+            dependencies: edgesBySource.get(n.id) || []
+        };
+    });
+
+    const topLevelDirs = new Set(mappedFiles.map(f => f.id.split('/')[0]).filter(Boolean));
+    const projectName = topLevelDirs.size === 1
+        ? Array.from(topLevelDirs)[0]
+        : 'server-workspace';
+
+    return { projectName, mappedFiles };
+}
+
+async function handleRescanResult(result) {
+    if (result.mode === 'local' && Array.isArray(result.files)) {
+        const name = state.activeProjectName || 'local-project';
+        state.projects.set(name, result.files);
+        await saveProjectToCache(name, result.files);
+        await switchActiveProject(name);
+    } else if (result.mode === 'server' && result.data?.nodes) {
+        const { projectName, mappedFiles } = mapServerGraphToFiles(result.data);
+        state.projects.set(projectName, mappedFiles);
+        await saveProjectToCache(projectName, mappedFiles);
+        await switchActiveProject(projectName);
+    }
+}
+
 function initViewModeSwitcher() {
     const modeButtons = document.querySelectorAll('.view-mode-btn');
     modeButtons.forEach(btn => {
@@ -71,17 +119,12 @@ function initViewModeSwitcher() {
             modeButtons.forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
 
-            // Переключение режимов сохраняет выбранный файл, Bundle и поисковый запрос
             renderGraph(selectFile);
             updateContextPill();
         };
     });
 }
 
-/**
- * Инициализирует фильтрацию типов связей (import, from_import, export, test, etc.)
- * и пересчитывает состав Bundle при каждом изменении фильтра.
- */
 function initEdgeTypeFilters() {
     const checkboxes = document.querySelectorAll('.edge-filter-checkbox');
     checkboxes.forEach(cb => {
@@ -92,7 +135,8 @@ function initEdgeTypeFilters() {
             } else {
                 state.activeEdgeTypes.delete(edgeType);
             }
-            if (state.selectedFileId) {
+            initTree();
+            if (state.selectedFileId || state.customContextFiles.size > 0) {
                 openInspector(state.selectedFileId);
             }
             renderGraph(selectFile);
@@ -100,9 +144,6 @@ function initEdgeTypeFilters() {
     });
 }
 
-/**
- * Инициализирует элементы управления глубиной обхода и синхронно пересчитывает Bundle.
- */
 function initLayeredControls() {
     const depthSlider = document.getElementById('layered-depth-slider');
     const depthValue = document.getElementById('layered-depth-value');
@@ -112,60 +153,23 @@ function initLayeredControls() {
             const d = parseInt(e.target.value, 10);
             state.layeredSettings.depth = d;
             depthValue.innerText = d.toString();
-            if (state.selectedFileId) {
-                openInspector(state.selectedFileId);
+            if (state.currentViewMode === 'layered') {
+                renderGraph(selectFile);
             }
-            renderGraph(selectFile);
         };
     }
 }
 
-/**
- * Загружает граф с FastAPI-сервера и преобразует его во внутренний формат `state.projectFiles`.
- * Корректно извлекает имя директории из относительного пути файла `n.id`.
- *
- * @async
- * @param {boolean} [forceRefresh=false] - Принудительно пересканировать проект на сервере.
- * @returns {Promise<void>}
- */
-export async function tryLoadServerGraph(forceRefresh = false) {
-    const url = forceRefresh ? '/api/graph?refresh=true' : '/api/graph';
-    const resp = await fetch(url, { cache: 'no-store' });
+async function tryLoadServerGraph() {
+    const resp = await fetch('/api/graph');
     if (!resp.ok) return;
 
     const data = await resp.json();
     if (data.nodes && data.nodes.length > 0) {
-        const mappedFiles = data.nodes.map(n => {
-            const parts = (n.id || '').split('/');
-            // Берем непосредственную папку файла (например, 'middleware' для 'ciderly-backend/middleware/requestLogger.js')
-            const folderName = parts.length > 2
-                ? parts[parts.length - 2]
-                : (parts.length === 2 ? 'root' : (n.group || 'root'));
-
-            return {
-                id: n.id,
-                name: n.label || parts[parts.length - 1],
-                folder: folderName,
-                role: n.id.includes('test') ? 'test suite' : 'module',
-                lines: n.lines || 1,
-                language: n.ext === '.py' ? 'Python' : n.ext === '.dart' ? 'Dart' : 'TypeScript/JS',
-                tags: [n.ext ? n.ext.replace('.', '').toUpperCase() : 'CODE', folderName],
-                exports: n.exports || [],
-                content: n.content || '',
-                dependencies: (data.edges || [])
-                    .filter(e => e.from === n.id)
-                    .map(e => ({
-                        target: e.to,
-                        type: e.type || 'import',
-                        statement: e.to
-                    }))
-            };
-        });
-
-        const serverProjectName = mappedFiles[0].id.split('/')[0] || 'server-repo';
-        state.projects.set(serverProjectName, mappedFiles);
-        await saveProjectToCache(serverProjectName, mappedFiles);
-        await switchActiveProject(serverProjectName);
+        const { projectName, mappedFiles } = mapServerGraphToFiles(data);
+        state.projects.set(projectName, mappedFiles);
+        await saveProjectToCache(projectName, mappedFiles);
+        await switchActiveProject(projectName);
     }
 }
 
@@ -216,6 +220,7 @@ function initUI() {
             state.focusFiles.clear();
             state.selectedFileId = null;
             document.querySelectorAll('.tree-file').forEach(el => el.classList.remove('selected'));
+            openInspector(null);
             renderGraph(selectFile);
             updateContextPill();
         };

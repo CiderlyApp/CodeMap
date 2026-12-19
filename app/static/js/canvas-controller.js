@@ -1,3 +1,6 @@
+// ========================================================
+// FILE: app/static/js/canvas-controller.js
+// ========================================================
 /**
  * @fileoverview Контроллер холста графа: поддержка четырёх режимов визуализации,
  * маршрутизация рёбер без пересечения карточек, панорамирование и Drag & Drop узлов.
@@ -17,9 +20,36 @@ import { getDeduplicatedBundleFileIds } from './inspector-controller.js';
 import { renderDependencyMatrix } from './matrix-controller.js';
 
 let activeDragNode = null;
+let activeDragCard = null;
+let dragStartClient = { x: 0, y: 0 };
 let nodeDragOffset = { x: 0, y: 0 };
+let hasDraggedNode = false;
+let cachedOnFileSelect = null;
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function findCardByFileId(fileId) {
+    if (!fileId) return null;
+    const cards = document.querySelectorAll('.file-node-card');
+    for (const card of cards) {
+        if (card.dataset.fileId === fileId) return card;
+    }
+    return null;
+}
 
 export function renderGraph(onFileSelect) {
+    if (typeof onFileSelect === 'function') {
+        cachedOnFileSelect = onFileSelect;
+    }
+    const activeOnFileSelect = cachedOnFileSelect;
+
     const nodesLayer = document.getElementById('graph-nodes-container');
     const edgesSvg = document.getElementById('graph-edges-svg');
     const matrixContainer = document.getElementById('matrix-viewport-container');
@@ -33,7 +63,7 @@ export function renderGraph(onFileSelect) {
         if (graphWorld) graphWorld.style.display = 'none';
         if (matrixContainer) {
             matrixContainer.style.display = 'flex';
-            renderDependencyMatrix(onFileSelect);
+            renderDependencyMatrix(activeOnFileSelect);
         }
         if (depthControls) depthControls.style.display = 'none';
         if (freeControls) freeControls.style.display = 'none';
@@ -51,21 +81,35 @@ export function renderGraph(onFileSelect) {
     }
 
     if (state.currentViewMode === 'layered') {
-        renderLayeredMode(nodesLayer, edgesSvg, onFileSelect);
+        renderLayeredMode(nodesLayer, edgesSvg, activeOnFileSelect);
     } else if (state.currentViewMode === 'free') {
-        renderFreeMode(nodesLayer, edgesSvg, onFileSelect);
+        renderFreeMode(nodesLayer, edgesSvg, activeOnFileSelect);
     } else {
-        renderMapMode(nodesLayer, edgesSvg, onFileSelect);
+        renderMapMode(nodesLayer, edgesSvg, activeOnFileSelect);
     }
 
     updateTransform();
+}
+
+function getConnectedNodeIds(files) {
+    const fileIds = new Set(files.map(f => f.id));
+    const connected = new Set();
+    files.forEach(f => {
+        (f.dependencies || []).forEach(dep => {
+            if (!state.activeEdgeTypes.has(dep.type || 'import')) return;
+            if (!fileIds.has(dep.target) || dep.target === f.id) return;
+            connected.add(f.id);
+            connected.add(dep.target);
+        });
+    });
+    return connected;
 }
 
 function renderMapMode(nodesLayer, edgesSvg, onFileSelect) {
     let visibleNodes = new Set();
     let visibleEdges = [];
 
-    if (state.isOverviewMode || !state.selectedFileId) {
+    if (state.isOverviewMode || (!state.selectedFileId && state.customContextFiles.size === 0)) {
         visibleNodes = new Set(state.projectFiles.map(f => f.id));
         state.projectFiles.forEach(src => {
             (src.dependencies || []).forEach(dep => {
@@ -82,15 +126,7 @@ function renderMapMode(nodesLayer, edgesSvg, onFileSelect) {
     }
 
     if (state.isOverviewMode && state.orphanFilter !== 'all') {
-        const connectedNodeIds = new Set();
-        state.projectFiles.forEach(f => {
-            (f.dependencies || []).forEach(dep => {
-                if (state.activeEdgeTypes.has(dep.type || 'import')) {
-                    connectedNodeIds.add(f.id);
-                    connectedNodeIds.add(dep.target);
-                }
-            });
-        });
+        const connectedNodeIds = getConnectedNodeIds(state.projectFiles);
 
         if (state.orphanFilter === 'no-orphans') {
             visibleNodes = new Set([...visibleNodes].filter(id => connectedNodeIds.has(id)));
@@ -115,7 +151,7 @@ function renderMapMode(nodesLayer, edgesSvg, onFileSelect) {
         el.innerHTML = `
             <div class="folder-cluster-header">
                 <span class="folder-toggle-btn" title="Свернуть/развернуть папку">${c.isCollapsed ? '▶' : '▼'}</span>
-                <span>📁</span> ${c.folder}/ (${c.fileCount})
+                <span>📁</span> ${escapeHtml(c.folder)}/ (${c.fileCount})
             </div>
             ${c.isCollapsed ? `<div class="collapsed-folder-subtext">Папка свернута. Нажмите для раскрытия.</div>` : ''}
         `;
@@ -133,8 +169,34 @@ function renderMapMode(nodesLayer, edgesSvg, onFileSelect) {
         nodesLayer.appendChild(el);
     });
 
-    const allObstacleRects = Array.from(nodePositions.values());
-    renderEdges(edgesSvg, visibleEdges, nodePositions, allObstacleRects);
+    // Дедупликация рёбер для свёрнутых папок и исключение внутрипапочных самоссылок
+    const seenVisualEdges = new Set();
+    const renderableEdges = visibleEdges.filter(e => {
+        const src = nodePositions.get(e.from);
+        const tgt = nodePositions.get(e.to);
+        if (!src || !tgt) return false;
+        if (src.isCollapsedFolder && tgt.isCollapsedFolder && src.folder === tgt.folder) {
+            return false;
+        }
+        const fromKey = src.isCollapsedFolder ? `folder:${src.folder}` : e.from;
+        const toKey = tgt.isCollapsedFolder ? `folder:${tgt.folder}` : e.to;
+        const edgeKey = `${fromKey}->${toKey}:${e.type || 'import'}`;
+        if (seenVisualEdges.has(edgeKey)) return false;
+        seenVisualEdges.add(edgeKey);
+        return true;
+    });
+
+    const uniqueObstacleRects = [];
+    const seenRects = new Set();
+    nodePositions.forEach(pos => {
+        const key = `${pos.x}:${pos.y}:${pos.width}:${pos.height}`;
+        if (!seenRects.has(key)) {
+            seenRects.add(key);
+            uniqueObstacleRects.push(pos);
+        }
+    });
+
+    renderEdges(edgesSvg, renderableEdges, nodePositions, uniqueObstacleRects);
 
     state.projectFiles.forEach(file => {
         if (!visibleNodes.has(file.id)) return;
@@ -177,10 +239,10 @@ function renderFreeMode(nodesLayer, edgesSvg, onFileSelect) {
     nodesLayer.innerHTML = '';
     edgesSvg.innerHTML = createSvgMarkerDefs();
 
+    const connectedNodeIds = getConnectedNodeIds(state.projectFiles);
     const activeFiles = state.projectFiles.filter(f => {
-        if (state.orphanFilter === 'no-orphans') {
-            return (f.dependencies || []).length > 0 || state.projectFiles.some(o => (o.dependencies||[]).some(d => d.target === f.id));
-        }
+        if (state.orphanFilter === 'no-orphans') return connectedNodeIds.has(f.id);
+        if (state.orphanFilter === 'only-orphans') return !connectedNodeIds.has(f.id);
         return true;
     });
 
@@ -194,18 +256,22 @@ function renderFreeMode(nodesLayer, edgesSvg, onFileSelect) {
         });
     });
 
-    const nodesForSim = activeFiles.map(f => {
-        const saved = state.freeLayoutPositions.get(f.id);
-        return {
-            id: f.id,
-            x: saved ? saved.x : Math.random() * 800 + 100,
-            y: saved ? saved.y : Math.random() * 600 + 100
-        };
-    });
-
-    if (state.freeLayoutPositions.size === 0) {
+    const hasMissingPositions = activeFiles.some(f => !state.freeLayoutPositions.has(f.id));
+    if (hasMissingPositions) {
+        const nodesForSim = activeFiles.map(f => {
+            const saved = state.freeLayoutPositions.get(f.id);
+            return {
+                id: f.id,
+                x: saved ? saved.x : Math.random() * 800 + 100,
+                y: saved ? saved.y : Math.random() * 600 + 100
+            };
+        });
         const computed = simulateForceLayout(nodesForSim, edges, 45);
-        computed.forEach((val, key) => state.freeLayoutPositions.set(key, val));
+        computed.forEach((val, key) => {
+            if (!state.freeLayoutPositions.has(key)) {
+                state.freeLayoutPositions.set(key, val);
+            }
+        });
     }
 
     const nodePositions = new Map();
@@ -221,7 +287,7 @@ function renderFreeMode(nodesLayer, edgesSvg, onFileSelect) {
         const pos = nodePositions.get(file.id);
         if (!pos) return;
         const card = createNodeCard(nodesLayer, file, pos, onFileSelect);
-        makeCardDraggable(card, file.id, onFileSelect);
+        makeCardDraggable(card, file.id);
     });
 }
 
@@ -256,7 +322,6 @@ function renderEdges(edgesSvg, edges, nodePositions, allObstacleRects) {
 function createNodeCard(nodesLayer, file, pos, onFileSelect) {
     const card = document.createElement('div');
     card.className = 'file-node-card';
-    card.id = `node-${file.id.replace(/[/.]/g, '-')}`;
     card.dataset.fileId = file.id;
     card.style.left = `${pos.x}px`;
     card.style.top = `${pos.y}px`;
@@ -268,9 +333,9 @@ function createNodeCard(nodesLayer, file, pos, onFileSelect) {
 
     card.innerHTML = `
         <div class="node-header-row">
-            <span class="node-file-name" title="${file.name}">📄 ${file.name}</span>
+            <span class="node-file-name" title="${escapeHtml(file.name)}">📄 ${escapeHtml(file.name)}</span>
         </div>
-        <div class="node-subtext" title="${file.id}">${file.folder}/</div>
+        <div class="node-subtext" title="${escapeHtml(file.id)}">${escapeHtml(file.folder)}/</div>
         <div class="node-footer-row">
             <span>${file.lines.toLocaleString()} loc</span>
             ${state.customContextFiles.has(file.id) ? '<span class="node-pinned-tag">📌 Bundle</span>' : ''}
@@ -280,6 +345,10 @@ function createNodeCard(nodesLayer, file, pos, onFileSelect) {
 
     card.onclick = (ev) => {
         ev.stopPropagation();
+        if (hasDraggedNode) {
+            hasDraggedNode = false;
+            return;
+        }
         if (onFileSelect) onFileSelect(file.id, false);
     };
 
@@ -287,12 +356,19 @@ function createNodeCard(nodesLayer, file, pos, onFileSelect) {
     return card;
 }
 
-function makeCardDraggable(card, fileId, onFileSelect) {
+function makeCardDraggable(card, fileId) {
     card.style.cursor = 'grab';
     card.onmousedown = (e) => {
         e.stopPropagation();
         activeDragNode = fileId;
-        const currentPos = state.freeLayoutPositions.get(fileId) || { x: parseFloat(card.style.left), y: parseFloat(card.style.top) };
+        activeDragCard = card;
+        hasDraggedNode = false;
+        dragStartClient = { x: e.clientX, y: e.clientY };
+
+        const currentPos = state.freeLayoutPositions.get(fileId) || {
+            x: parseFloat(card.style.left),
+            y: parseFloat(card.style.top)
+        };
         nodeDragOffset = {
             x: (e.clientX / state.viewTransform.scale) - currentPos.x,
             y: (e.clientY / state.viewTransform.scale) - currentPos.y
@@ -303,11 +379,16 @@ function makeCardDraggable(card, fileId, onFileSelect) {
 
 window.addEventListener('mousemove', (e) => {
     if (!activeDragNode || state.currentViewMode !== 'free') return;
+
+    if (Math.hypot(e.clientX - dragStartClient.x, e.clientY - dragStartClient.y) > 4) {
+        hasDraggedNode = true;
+    }
+
     const nx = Math.round((e.clientX / state.viewTransform.scale) - nodeDragOffset.x);
     const ny = Math.round((e.clientY / state.viewTransform.scale) - nodeDragOffset.y);
 
-    state.freeLayoutPositions.set(activeDragNode, { x: nx, y: ny });
-    const card = document.getElementById(`node-${activeDragNode.replace(/[/.]/g, '-')}`);
+    state.freeLayoutPositions.set(activeDragNode, { x: nx, y: ny, width: 180, height: 68 });
+    const card = activeDragCard || findCardByFileId(activeDragNode);
     if (card) {
         card.style.left = `${nx}px`;
         card.style.top = `${ny}px`;
@@ -315,18 +396,20 @@ window.addEventListener('mousemove', (e) => {
 });
 
 window.addEventListener('mouseup', () => {
-    if (activeDragNode) {
-        activeDragNode = null;
-        if (state.currentViewMode === 'free') {
-            renderGraph();
-        }
+    if (!activeDragNode) return;
+    if (activeDragCard) activeDragCard.style.cursor = 'grab';
+    const shouldRerender = hasDraggedNode && state.currentViewMode === 'free';
+    activeDragNode = null;
+    activeDragCard = null;
+    if (shouldRerender) {
+        renderGraph(cachedOnFileSelect);
     }
 });
 
 function showEmptyPlaceholder(container, message) {
     const box = document.createElement('div');
     box.className = 'canvas-placeholder-box';
-    box.innerHTML = `<h3>🔍 ${message}</h3>`;
+    box.innerHTML = `<h3>🔍 ${escapeHtml(message)}</h3>`;
     container.appendChild(box);
 }
 
@@ -363,7 +446,7 @@ export function updateTransform() {
 }
 
 export function centerNode(fileId) {
-    const card = document.getElementById(`node-${fileId.replace(/[/.]/g, '-')}`);
+    const card = findCardByFileId(fileId);
     const viewport = document.getElementById('canvas-viewport');
     if (!card || !viewport || state.currentViewMode === 'matrix') return;
 
@@ -429,7 +512,7 @@ export function initCanvasNavigation() {
     if (btnRerunFree) {
         btnRerunFree.onclick = () => {
             state.freeLayoutPositions.clear();
-            renderGraph();
+            renderGraph(cachedOnFileSelect);
         };
     }
 }

@@ -1,11 +1,11 @@
 """
 Модуль синтаксического извлечения сырых спецификаторов импорта из исходных файлов.
 
-Поддерживает:
-- Однострочные и многострочные ES-модули (``import { ... } from '...'``).
-- Динамические ``import(...)`` и CommonJS ``require(...)``.
-- Подключение скриптов в шаблонах и тестах.
-- Полный AST-анализ для Python и фильтрацию ``part of`` для Dart.
+Особенности:
+- Удаляет комментарии с учётом строковых литералов (не ломает ``https://``).
+- Точные регулярные выражения для ESM/CommonJS (не путает ``export const X = "..."`` с импортом).
+- Полный AST-анализ для Python без ложных рёбер на ``__init__.py`` при ``from . import foo``.
+- Фильтрация ``part of`` для Dart.
 """
 
 from __future__ import annotations
@@ -17,39 +17,52 @@ from typing import List
 
 logger = logging.getLogger(__name__)
 
-#: Регулярное выражение для удаления блочных и строчных комментариев в JS/TS/Dart
-_COMMENT_CLEAN_RE = re.compile(r"//.*?$|/\*[\s\S]*?\*/", re.MULTILINE)
-
-#: Регулярное выражение для всех видов импортов/экспортов в JS/TS (включая многострочные)
-_JS_IMPORT_RE = re.compile(
+#: Токенизатор для удаления комментариев без повреждения строковых литералов
+_COMMENT_OR_STRING_RE = re.compile(
     r"""
-    (?:
-        (?:import|export)\s+(?:[\s\S]*?\s+from\s+)? |
-        (?:require|import)\s*\(\s*
-    )
-    ['"]([^'"\r\n]+)['"]
+    (?P<string>'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`)
+    | (?P<line_comment>//[^\r\n]*)
+    | (?P<block_comment>/\*[\s\S]*?\*/)
     """,
     re.VERBOSE,
 )
 
-#: Регулярное выражение для директив Dart (исключая 'part of')
+#: Статический import ... from '...' (однострочный и многострочный; не пересекает ';')
+_JS_STATIC_IMPORT_FROM_RE = re.compile(
+    r"""\bimport\s+(?:type\s+)?[\w*{}\s,$]+?\s+from\s+['"]([^'"\r\n]+)['"]""",
+    re.DOTALL,
+)
+#: Side-effect import '...'
+_JS_SIDE_EFFECT_IMPORT_RE = re.compile(
+    r"""\bimport\s+['"]([^'"\r\n]+)['"]"""
+)
+#: Реэкспорт: export { ... } from '...' / export * [as ns] from '...'
+_JS_EXPORT_FROM_RE = re.compile(
+    r"""\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})\s+from\s+['"]([^'"\r\n]+)['"]""",
+    re.DOTALL,
+)
+#: Динамический import('...') и CommonJS require('...')
+_JS_DYNAMIC_OR_REQUIRE_RE = re.compile(
+    r"""\b(?:require|import)\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)"""
+)
+
+#: Директивы Dart (исключая 'part of')
 _DART_IMPORT_RE = re.compile(
     r"""^\s*(?!part\s+of\b)(?:import|part|export)\s+['"]([^'"]+)['"]""",
     re.MULTILINE,
 )
 
 
-def extract_file_imports(filepath: str, ext: str) -> List[str]:
-    """
-    Диспетчер извлечения импортов на основе расширения файла.
+def _strip_comments_preserve_strings(code: str) -> str:
+    """Удаляет однострочные и блочные комментарии, не трогая содержимое строк."""
+    return _COMMENT_OR_STRING_RE.sub(
+        lambda m: m.group("string") if m.group("string") else " ",
+        code,
+    )
 
-    :param filepath: Абсолютный путь к анализируемому файлу.
-    :type filepath: str
-    :param ext: Расширение файла с точкой (например, ``.py``, ``.js``, ``.dart``).
-    :type ext: str
-    :return: Дедуплицированный список строковых спецификаторов импорта.
-    :rtype: List[str]
-    """
+
+def extract_file_imports(filepath: str, ext: str) -> List[str]:
+    """Диспетчер извлечения импортов на основе расширения файла."""
     if ext == ".py":
         return extract_py_imports_ast(filepath)
     if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"):
@@ -60,34 +73,24 @@ def extract_file_imports(filepath: str, ext: str) -> List[str]:
 
 
 def extract_js_imports_fulltext(filepath: str) -> List[str]:
-    """
-    Извлекает все однострочные и многострочные импорты из файлов JavaScript/TypeScript.
-
-    Очищает комментарии перед поиском, чтобы закомментированные ``// import ...``
-    не создавали ложных связей, и корректно обрабатывает переносы строк внутри ``import { ... } from``.
-
-    :param filepath: Абсолютный путь к JS/TS файлу.
-    :type filepath: str
-    :return: Список уникальных путей импорта.
-    :rtype: List[str]
-    """
+    """Извлекает реальные импорты и реэкспорты из JS/TS файлов без ложных совпадений."""
     imports: List[str] = []
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
             content = f.read()
 
-        clean_content = _COMMENT_CLEAN_RE.sub("", content)
-        for match in _JS_IMPORT_RE.finditer(clean_content):
-            spec = match.group(1).strip()
-            if spec:
-                imports.append(spec)
+        clean = _strip_comments_preserve_strings(content)
 
-        # Дополнительно проверяем ссылки на соседние .js файлы в тестах (например, readFileSync / script src)
-        for match in re.finditer(r"""['"]((?:\.{1,2}/|/static/js/)[^'"]+\.(?:js|ts|mjs))['"]""", clean_content):
-            spec = match.group(1).strip()
-            if spec:
-                imports.append(spec)
-
+        for pattern in (
+            _JS_STATIC_IMPORT_FROM_RE,
+            _JS_SIDE_EFFECT_IMPORT_RE,
+            _JS_EXPORT_FROM_RE,
+            _JS_DYNAMIC_OR_REQUIRE_RE,
+        ):
+            for match in pattern.finditer(clean):
+                spec = match.group(1).strip()
+                if spec:
+                    imports.append(spec)
     except OSError as e:
         logger.warning("Ошибка чтения JS/TS файла %s: %s", filepath, e)
 
@@ -95,20 +98,13 @@ def extract_js_imports_fulltext(filepath: str) -> List[str]:
 
 
 def extract_dart_imports_fulltext(filepath: str) -> List[str]:
-    """
-    Извлекает директивы ``import``, ``export`` и ``part`` из файлов Dart (игнорируя ``part of``).
-
-    :param filepath: Абсолютный путь к файлу ``.dart``.
-    :type filepath: str
-    :return: Список уникальных спецификаторов импорта.
-    :rtype: List[str]
-    """
+    """Извлекает директивы ``import``, ``export`` и ``part`` из файлов Dart."""
     imports: List[str] = []
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
             content = f.read()
-        clean_content = _COMMENT_CLEAN_RE.sub("", content)
-        for match in _DART_IMPORT_RE.finditer(clean_content):
+        clean = _strip_comments_preserve_strings(content)
+        for match in _DART_IMPORT_RE.finditer(clean):
             spec = match.group(1).strip()
             if spec:
                 imports.append(spec)
@@ -118,14 +114,7 @@ def extract_dart_imports_fulltext(filepath: str) -> List[str]:
 
 
 def extract_py_imports_ast(filepath: str) -> List[str]:
-    """
-    Извлекает импорты Python с использованием встроенного модуля :mod:`ast`.
-
-    :param filepath: Абсолютный путь к файлу Python.
-    :type filepath: str
-    :return: Список уникальных спецификаторов импорта.
-    :rtype: List[str]
-    """
+    """Извлекает импорты Python через :mod:`ast` без ложного ``__init__.py`` для ``from . import foo``."""
     imports: List[str] = []
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
@@ -138,8 +127,10 @@ def extract_py_imports_ast(filepath: str) -> List[str]:
             elif isinstance(node, ast.ImportFrom):
                 prefix = "." * (node.level or 0)
                 base_mod = f"{prefix}{node.module}" if node.module else prefix
-                if base_mod:
-                    imports.append(base_mod)
+                has_explicit_names = any(alias.name != "*" for alias in node.names)
+                if node.module or not has_explicit_names:
+                    if base_mod:
+                        imports.append(base_mod)
                 for alias in node.names:
                     if alias.name != "*":
                         sep = "." if (node.module or not prefix) else ""
@@ -152,14 +143,7 @@ def extract_py_imports_ast(filepath: str) -> List[str]:
 
 
 def _extract_py_fallback(filepath: str) -> List[str]:
-    """
-    Резервный регулярный парсер для файлов Python с синтаксическими ошибками.
-
-    :param filepath: Абсолютный путь к файлу Python.
-    :type filepath: str
-    :return: Список найденных импортов.
-    :rtype: List[str]
-    """
+    """Резервный регулярный парсер для Python-файлов с синтаксическими ошибками."""
     imports: List[str] = []
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
@@ -171,10 +155,15 @@ def _extract_py_fallback(filepath: str) -> List[str]:
                     m = re.match(r"^from\s+(\.*[\w\.]*)\s+import\s+([\w\.,\s\*]+)", line)
                     if m:
                         base_mod = m.group(1)
-                        if base_mod:
+                        imported_parts = [
+                            part.strip().split(" as ")[0].strip()
+                            for part in m.group(2).split(",")
+                        ]
+                        has_explicit_names = any(p and p != "*" for p in imported_parts)
+                        is_dots_only = bool(re.match(r"^\.+$", base_mod))
+                        if base_mod and (not is_dots_only or not has_explicit_names):
                             imports.append(base_mod)
-                        for part in m.group(2).split(","):
-                            clean_name = part.strip().split(" as ")[0].strip()
+                        for clean_name in imported_parts:
                             if clean_name and clean_name != "*":
                                 sep = "." if not base_mod.endswith(".") else ""
                                 imports.append(f"{base_mod}{sep}{clean_name}")

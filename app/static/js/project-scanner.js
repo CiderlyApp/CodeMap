@@ -1,24 +1,13 @@
 /**
- * @fileoverview Фасад сканера каталогов в браузере с полнотекстовым разбором зависимостей
- * (ESM, CommonJS, Python, Dart) и контроллером кнопки «Пересканировать проект».
+ * @fileoverview Сканер локальных каталогов в браузере с корректным разбором
+ * импортов (ESM, CommonJS, Python, Dart) и кнопкой «Пересканировать».
  * @module projectScanner
  */
 
 const ALLOWED_EXTS = new Set(['.py', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.dart']);
 
-/**
- * Сохраненный дескриптор последней открытой локальной папки для быстрого пересканирования без диалога.
- * @type {FileSystemDirectoryHandle|null}
- */
 let lastDirectoryHandle = null;
 
-/**
- * Проверяет совпадение имени файла с маской фильтрации.
- *
- * @param {string} filename - Имя проверяемого файла.
- * @param {string} mask - Маска (поддерживает `*`, `?` или подстроку).
- * @returns {boolean} True, если файл соответствует маске.
- */
 export function matchFileMask(filename, mask) {
     if (!filename || !mask) return false;
     const trimmed = mask.trim();
@@ -34,23 +23,10 @@ export function matchFileMask(filename, mask) {
     return filename.toLowerCase().includes(trimmed.toLowerCase());
 }
 
-/**
- * Проверяет, должен ли файл быть пропущен согласно списку масок исключений.
- *
- * @param {string} filename - Имя файла.
- * @param {string[]} [masks=[]] - Список масок исключения.
- * @returns {boolean} True, если файл игнорируется.
- */
 export function isFileIgnored(filename, masks = []) {
     return Array.isArray(masks) && masks.some(m => matchFileMask(filename, m));
 }
 
-/**
- * Открывает системный диалог выбора директории в режиме чтения и запоминает handle для рескана.
- *
- * @async
- * @returns {Promise<FileSystemDirectoryHandle|null>} Дескриптор директории или null при отмене.
- */
 export async function pickProjectDirectoryReadOnly() {
     if (!('showDirectoryPicker' in window)) return null;
     try {
@@ -63,24 +39,10 @@ export async function pickProjectDirectoryReadOnly() {
     }
 }
 
-/**
- * Возвращает последний выбранный дескриптор локальной директории.
- *
- * @returns {FileSystemDirectoryHandle|null}
- */
 export function getLastDirectoryHandle() {
     return lastDirectoryHandle;
 }
 
-/**
- * Рекурсивно сканирует локальную директорию через File System Access API.
- *
- * @async
- * @param {FileSystemDirectoryHandle} dirHandle - Дескриптор директории.
- * @param {string} [currentPath=''] - Относительный путь текущей папки.
- * @param {Object} [ignoreSettings={}] - Настройки фильтрации (`excludeDirs`, `excludeFiles`).
- * @returns {Promise<Array<Object>>} Массив прочитанных файлов с метаданными и содержимым.
- */
 export async function scanLocalDirectory(dirHandle, currentPath = '', ignoreSettings = {}) {
     if (currentPath === '' && dirHandle) {
         lastDirectoryHandle = dirHandle;
@@ -90,7 +52,7 @@ export async function scanLocalDirectory(dirHandle, currentPath = '', ignoreSett
     const exDirs = new Set(
         ignoreSettings.excludeDirs || [
             'node_modules', '.git', '.next', 'dist', 'build',
-            'venv', 'env', '__pycache__', '.dart_tool', 'l10n'
+            'venv', '.venv', 'env', '__pycache__', '.dart_tool', 'l10n'
         ]
     );
     const exFiles = ignoreSettings.excludeFiles || ['.g.dart', 'freezed.dart', 'app_localizations_', '*.min.js'];
@@ -131,46 +93,46 @@ export async function scanLocalDirectory(dirHandle, currentPath = '', ignoreSett
 }
 
 /**
- * Извлекает все импорты из текста файла (включая многострочные `import { ... } from '...'`).
- *
- * Решает проблему, при которой построчный `.split('\n')` и некорректная регулярка
- * пропускали все стандартные ES-импорты вида `import { appState } from './state.js'`.
- *
- * @param {string} content - Полный исходный код файла.
- * @param {string} ext - Расширение файла с точкой.
- * @returns {Array<{targetModule: string, type: string}>} Список найденных спецификаторов.
+ * Удаляет однострочные и блочные комментарии, не затрагивая строковые литералы (https:// и т.п.).
  */
+function stripCommentsPreserveStrings(code) {
+    const tokenRe = /('(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|`(?:\\.|[^`\\])*`)|(\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)/g;
+    return code.replace(tokenRe, (match, str) => (str ? str : ' '));
+}
+
 function extractRawImportsFromContent(content, ext) {
     const results = [];
     if (!content) return results;
 
-    // Удаляем блочные и однострочные комментарии для защиты от ложных срабатываний
-    const cleanContent = content.replace(/\/\/.*?$|\/\*[\s\S]*?\*\//gm, '');
-
     if (ext === '.py') {
         const lines = content.split('\n');
-        for (let line of lines) {
-            line = line.trim();
+        for (const rawLine of lines) {
+            const line = rawLine.trim();
             if (!line || line.startsWith('#')) continue;
 
-            const fromM = line.match(/^from\s+(\.*[\w\.]*)\s+import\s+([\w\.,\s\*]+)/);
+            const fromM = line.match(/^from\s+(\.*[\w.]*)\s+import\s+([\w.,\s*]+)/);
             if (fromM) {
                 const baseMod = fromM[1];
-                if (baseMod) {
+                const importedNames = fromM[2]
+                    .split(',')
+                    .map(s => s.trim().split(/\s+as\s+/)[0].trim())
+                    .filter(Boolean);
+                const hasExplicitNames = importedNames.some(n => n !== '*');
+                const isDotsOnly = /^\.+$/.test(baseMod);
+
+                if (baseMod && (!isDotsOnly || !hasExplicitNames)) {
                     results.push({ targetModule: baseMod, type: 'from_import' });
                 }
-                const importedNames = fromM[2].split(',');
-                for (const rawName of importedNames) {
-                    const cleanName = rawName.trim().split(/\s+as\s+/)[0].trim();
-                    if (cleanName && cleanName !== '*') {
+                for (const name of importedNames) {
+                    if (name !== '*') {
                         const sep = baseMod && !baseMod.endsWith('.') ? '.' : '';
-                        results.push({ targetModule: `${baseMod}${sep}${cleanName}`, type: 'from_import' });
+                        results.push({ targetModule: `${baseMod}${sep}${name}`, type: 'from_import' });
                     }
                 }
                 continue;
             }
 
-            const impM = line.match(/^import\s+([\w\.,\s]+)/);
+            const impM = line.match(/^import\s+([\w.,\s]+)/);
             if (impM) {
                 for (const part of impM[1].split(',')) {
                     const cleanPart = part.trim().split(/\s+as\s+/)[0].trim();
@@ -180,11 +142,15 @@ function extractRawImportsFromContent(content, ext) {
                 }
             }
         }
-    } else if (ext === '.dart') {
-        // Игнорируем 'part of', т.к. это обратная связь к родительскому файлу
+        return results;
+    }
+
+    const clean = stripCommentsPreserveStrings(content);
+
+    if (ext === '.dart') {
         const dartRe = /^\s*(?!part\s+of\b)(import|part|export)\s+['"]([^'"]+)['"]/gm;
         let m;
-        while ((m = dartRe.exec(cleanContent)) !== null) {
+        while ((m = dartRe.exec(clean)) !== null) {
             const keyword = m[1];
             const spec = m[2].trim();
             if (spec && !spec.startsWith('dart:') && !spec.startsWith('package:flutter/')) {
@@ -194,72 +160,56 @@ function extractRawImportsFromContent(content, ext) {
                 });
             }
         }
-    } else {
-        // 1. Статические однострочные и многострочные import / export ... from '...'
-        const staticEsmRe = /\b(import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"\r\n]+)['"]/g;
+        return results;
+    }
+
+    // JS / TS: раздельные точные паттерны (не путают `export const X = "..."` с импортом)
+    const patterns = [
+        { re: /\bimport\s+(?:type\s+)?[\w*{}\s,$]+?\s+from\s+['"]([^'"\r\n]+)['"]/g, type: 'import' },
+        { re: /\bimport\s+['"]([^'"\r\n]+)['"]/g, type: 'import' },
+        { re: /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})\s+from\s+['"]([^'"\r\n]+)['"]/g, type: 're_export' },
+        { re: /\b(?:require|import)\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)/g, type: 'dynamic' }
+    ];
+
+    for (const { re, type } of patterns) {
         let m;
-        while ((m = staticEsmRe.exec(cleanContent)) !== null) {
-            const keyword = m[1];
-            const spec = m[2].trim();
-            if (spec) {
-                results.push({
-                    targetModule: spec,
-                    type: keyword === 'export' ? 'export' : 'import'
-                });
-            }
-        }
-
-        // 2. Динамические import('...') и CommonJS require('...')
-        const dynamicRe = /\b(?:require|import)\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)/g;
-        while ((m = dynamicRe.exec(cleanContent)) !== null) {
+        while ((m = re.exec(clean)) !== null) {
             const spec = m[1].trim();
-            if (spec) {
-                results.push({ targetModule: spec, type: 'dynamic' });
-            }
-        }
-
-        // 3. Ссылки на тестируемые модули внутри тестов (например, '../graph-engine.js')
-        const testRefRe = /['"]((?:\.{1,2}\/|\/static\/js\/)[^'"\r\n]+\.(?:js|ts|mjs|jsx|tsx))['"]/g;
-        while ((m = testRefRe.exec(cleanContent)) !== null) {
-            const spec = m[1].trim();
-            if (spec) {
-                results.push({ targetModule: spec, type: 'test_usage' });
-            }
+            if (spec) results.push({ targetModule: spec, type });
         }
     }
 
     return results;
 }
 
-/**
- * Строит граф узлов и зависимостей из массива отсканированных файлов.
- *
- * @param {Array<Object>} rawFiles - Список файлов из `scanLocalDirectory`.
- * @returns {Array<Object>} Массив узлов с разрешенными зависимостями `dependencies`.
- */
 export function buildGraphFromScannedFiles(rawFiles) {
     const allPaths = rawFiles.map(f => f.id);
     const allPathsSet = new Set(allPaths);
 
     return rawFiles.map(file => {
         const deps = [];
+        const isTestFile = /(?:^|\/)(?:tests?|__tests__)\/|\.test\.|_test\.|^test_/.test(file.id);
         const rawImports = extractRawImportsFromContent(file.content, file.ext);
 
         for (const { targetModule, type } of rawImports) {
-            const resolved = resolveImportPath(file.id, targetModule, allPaths, allPathsSet);
+            const resolved = resolveImportPath(file.id, targetModule, allPaths, allPathsSet, file.ext);
             if (resolved && resolved !== file.id && !deps.some(d => d.target === resolved)) {
-                deps.push({ target: resolved, type, statement: targetModule });
+                deps.push({
+                    target: resolved,
+                    type: isTestFile ? 'test' : type,
+                    statement: targetModule
+                });
             }
         }
 
         const parts = file.id.split('/');
-        const folder = parts.length > 1 ? parts[parts.length - 2] : 'root';
+        const folder = parts.length > 1 ? parts.slice(0, -1).join('/') : 'root';
 
         return {
             id: file.id,
             name: file.name,
             folder,
-            role: file.id.includes('test') ? 'test suite' : 'module',
+            role: isTestFile ? 'test suite' : 'module',
             lines: file.lines,
             language: file.ext === '.py' ? 'Python' : (file.ext === '.dart' ? 'Dart' : 'TypeScript/JS'),
             tags: [file.ext.replace('.', '').toUpperCase(), folder],
@@ -270,19 +220,7 @@ export function buildGraphFromScannedFiles(rawFiles) {
     });
 }
 
-/**
- * Разрешает строковый спецификатор импорта в существующий путь из `allPaths`.
- *
- * Корректно обрабатывает относительные пути (`./`, `../`), веб-пути статики (`/static/js/...`),
- * точечные пути Python (`parser.core`, `from .cache import ...`) и пакеты Dart.
- *
- * @param {string} currentFile - Относительный путь текущего файла.
- * @param {string} targetModule - Строка импорта.
- * @param {string[]} allPaths - Массив всех путей проекта.
- * @param {Set<string>} [allPathsSet] - Множество всех путей для быстрого $O(1)$ поиска.
- * @returns {string|null} Найденный путь в проекте или `null`.
- */
-export function resolveImportPath(currentFile, targetModule, allPaths, allPathsSet = new Set(allPaths)) {
+export function resolveImportPath(currentFile, targetModule, allPaths, allPathsSet = new Set(allPaths), currentExt = '') {
     if (!targetModule) return null;
 
     const cleanTarget = targetModule.split('?')[0].split('#')[0].trim();
@@ -307,7 +245,7 @@ export function resolveImportPath(currentFile, targetModule, allPaths, allPathsS
         return stack.join('/');
     };
 
-    // 1. Относительные пути JS/TS/Dart ('./state.js', '../ui.js')
+    // 1. Относительные пути ('./state.js', '../ui.js')
     if (cleanTarget.startsWith('./') || cleanTarget.startsWith('../')) {
         const combined = curDir ? `${curDir}/${cleanTarget}` : cleanTarget;
         const norm = normalizeSegments(combined);
@@ -318,32 +256,38 @@ export function resolveImportPath(currentFile, targetModule, allPaths, allPathsS
                 if (allPathsSet.has(base + ext)) return base + ext;
             }
         }
+        return null;
     }
 
     // 2. Относительные точечные импорты Python ('.cache', '..utils')
-    if (cleanTarget.startsWith('.') && !cleanTarget.startsWith('./') && !cleanTarget.startsWith('../')) {
+    if (currentExt === '.py' && cleanTarget.startsWith('.')) {
         const level = cleanTarget.length - cleanTarget.replace(/^\.+/, '').length;
         const cleanMod = cleanTarget.replace(/^\.+/, '').replace(/\./g, '/');
-        let baseParts = curDir ? curDir.split('/') : [];
+        const baseParts = curDir ? curDir.split('/') : [];
         for (let i = 0; i < level - 1; i++) {
             baseParts.pop();
         }
         const prefix = baseParts.join('/');
         const combined = prefix ? (cleanMod ? `${prefix}/${cleanMod}` : prefix) : cleanMod;
-        for (const ext of ['.py', '/__init__.py', '']) {
+        for (const ext of ['.py', '/__init__.py']) {
             if (allPathsSet.has(combined + ext)) return combined + ext;
         }
+        return null;
     }
 
-    // 3. Алиасы '@/' и '~/' и абсолютные веб-пути '/static/...'
+    // 3. Алиасы '@/' и '~/' и абсолютные пути '/static/...'
     if (cleanTarget.startsWith('@/') || cleanTarget.startsWith('~/') || cleanTarget.startsWith('/')) {
         const sub = cleanTarget.replace(/^(@\/|~\/|\/+)/, '');
         for (const prefix of ['', 'src/', 'app/', 'lib/']) {
             const candidate = prefix + sub;
-            for (const ext of tryExtensions) {
-                if (allPathsSet.has(candidate + ext)) return candidate + ext;
+            const stripped = candidate.replace(/\.(js|jsx|mjs|cjs)$/, '');
+            for (const base of [candidate, stripped]) {
+                for (const ext of tryExtensions) {
+                    if (allPathsSet.has(base + ext)) return base + ext;
+                }
             }
         }
+        return null;
     }
 
     // 4. Пакеты Dart ('package:pkg_name/screens/home.dart')
@@ -356,51 +300,26 @@ export function resolveImportPath(currentFile, targetModule, allPaths, allPathsS
                 if (p.endsWith('/' + subPath)) return p;
             }
         }
+        return null;
     }
 
-    // 5. Точечные пути Python ('parser.core' -> 'parser/core.py') и поиск по суффиксу/имени файла
-    const slashTarget = cleanTarget.replace(/\./g, '/');
-    for (const ext of ['', '.py', '/__init__.py', '.js', '.ts', '.dart']) {
-        const candidate = slashTarget + ext;
-        if (allPathsSet.has(candidate)) return candidate;
-        const inCurDir = curDir ? `${curDir}/${candidate}` : candidate;
-        if (allPathsSet.has(inCurDir)) return inCurDir;
-    }
-
-    // 6. Поиск по имени модуля среди всех файлов проекта (включая .js / .jsx!)
-    const baseFileName = cleanTarget.split('/').pop().replace(/\.(py|js|jsx|ts|tsx|dart)$/, '');
-    const validExts = ['.js', '.jsx', '.ts', '.tsx', '.py', '.dart'];
-
-    // Сначала ищем в той же папке, где лежит currentFile
-    for (const ext of validExts) {
-        const sameFolderCandidate = curDir ? `${curDir}/${baseFileName}${ext}` : `${baseFileName}${ext}`;
-        if (allPathsSet.has(sameFolderCandidate)) return sameFolderCandidate;
-    }
-
-    // Затем ищем по всему проекту
-    for (const p of allPaths) {
-        for (const ext of validExts) {
-            if (p === `${baseFileName}${ext}` || p.endsWith(`/${baseFileName}${ext}`)) {
-                return p;
+    // 5. Абсолютные модульные пути Python ('parser.core' -> 'parser/core.py')
+    if (currentExt === '.py') {
+        const slashTarget = cleanTarget.replace(/\./g, '/');
+        for (const prefix of ['', 'src/', 'app/']) {
+            for (const ext of ['.py', '/__init__.py']) {
+                const candidate = `${prefix}${slashTarget}${ext}`;
+                if (allPathsSet.has(candidate)) return candidate;
             }
         }
     }
 
+    // Голые имена внешних пакетов (JS/TS/Dart) не привязываем к локальным файлам
     return null;
 }
 
-/**
- * Монтирует кнопку «🔄 Пересканировать проект» в верхнюю панель навигации.
- *
- * Поддерживает оба режима работы приложения:
- * 1. Если открыта локальная папка через браузер (`lastDirectoryHandle`), перечитывает файлы с диска.
- * 2. Если проект открыт с сервера, вызывает `POST /api/rescan` со сбросом серверного кэша.
- *
- * @param {Function} [onRescanSuccess] - Коллбэк для передачи обновленных данных графа в UI.
- * @returns {void}
- */
-export function mountRescanProjectButton(onRescanSuccess) {
-    if (document.getElementById('btn-rescan-project')) return;
+export function mountRescanProjectButton(onRescanSuccess, getIgnoreSettings = null) {
+    if (typeof document === 'undefined' || document.getElementById('btn-rescan-project')) return;
 
     const styleId = 'codemap-rescan-btn-styles';
     if (!document.getElementById(styleId)) {
@@ -468,24 +387,25 @@ export function mountRescanProjectButton(onRescanSuccess) {
             btn.classList.add('is-spinning');
             textSpan.textContent = 'Сканирование...';
 
-            // 1. Если проект был открыт через браузерный File System Access API
             if (lastDirectoryHandle) {
-                const rawFiles = await scanLocalDirectory(lastDirectoryHandle);
+                const ignoreSettings = typeof getIgnoreSettings === 'function' ? getIgnoreSettings() : {};
+                const rawFiles = await scanLocalDirectory(lastDirectoryHandle, '', ignoreSettings);
                 const scannedGraph = buildGraphFromScannedFiles(rawFiles);
                 if (typeof onRescanSuccess === 'function') {
                     await onRescanSuccess({ mode: 'local', files: scannedGraph });
                 } else {
-                    window.dispatchEvent(new CustomEvent('codemap:local-rescan', { detail: scannedGraph }));
+                    window.dispatchEvent(new CustomEvent('codemap:local-rescan', {
+                        detail: { name: lastDirectoryHandle.name, files: scannedGraph }
+                    }));
                 }
             } else {
-                // 2. Серверный рескан через FastAPI (/api/rescan или /api/graph?refresh=true)
-                const res = await fetch('/api/graph?refresh=true', { cache: 'no-store' });
+                const res = await fetch('/api/rescan', { method: 'POST', cache: 'no-store' });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const serverData = await res.json();
                 if (typeof onRescanSuccess === 'function') {
                     await onRescanSuccess({ mode: 'server', data: serverData });
                 } else {
-                    window.location.reload();
+                    window.dispatchEvent(new CustomEvent('codemap:server-rescan', { detail: serverData }));
                 }
             }
 
@@ -501,16 +421,6 @@ export function mountRescanProjectButton(onRescanSuccess) {
         }
     });
 
-    // Вставляем кнопку рядом с селектором проекта в шапке
-    const targetContainer =
-        document.querySelector('.project-selector, .topbar-left, .header-left') ||
-        document.querySelector('header, .topbar, .navbar');
-
-    if (targetContainer) {
-        targetContainer.appendChild(btn);
-    }
-}
-
-if (typeof document !== 'undefined') {
-    document.addEventListener('DOMContentLoaded', () => mountRescanProjectButton());
+    const targetContainer = document.querySelector('.header-left, .topbar-left, header');
+    if (targetContainer) targetContainer.appendChild(btn);
 }

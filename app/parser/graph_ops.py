@@ -3,31 +3,22 @@
 
 Реализует:
 - Итеративный поиск циклов (DFS без риска ``RecursionError``).
-- Двунаправленный поиск связанных компонентов (BFS за $O(V + E)$).
-- Формирование изолированного Бандла (Smart Bundle) с отсечением глобальных роутеров и хабов.
+- Двунаправленный поиск связанных компонентов (BFS за O(V + E)).
+- Формирование бандла (Downstream: файл + все его зависимости, включая зависимости закреплённых файлов).
 """
 
 from __future__ import annotations
 
 import os
 from collections import deque
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 def find_cycles_iterative(
     nodes: Dict[str, Dict[str, Any]],
     edges: List[Dict[str, str]],
 ) -> List[Dict[str, str]]:
-    """
-    Ищет циклические зависимости в ориентированном графе итеративным обходом в глубину (DFS).
-
-    :param nodes: Словарь узлов графа.
-    :type nodes: Dict[str, Dict[str, Any]]
-    :param edges: Список ориентированных рёбер ``{"from": u, "to": v}``.
-    :type edges: List[Dict[str, str]]
-    :return: Отсортированный дедуплицированный список пар узлов, образующих циклы.
-    :rtype: List[Dict[str, str]]
-    """
+    """Ищет циклические зависимости в ориентированном графе итеративным DFS."""
     adj: Dict[str, List[str]] = {node: [] for node in nodes}
     for edge in edges:
         if edge["from"] in adj:
@@ -74,18 +65,7 @@ def get_transitive_related_nodes(
     nodes: Dict[str, Dict[str, Any]],
     edges: List[Dict[str, str]],
 ) -> Set[str]:
-    """
-    Вычисляет полное множество транзитивных зависимостей узла (Upstream + Downstream) за $O(V + E)$.
-
-    :param start_node: Идентификатор стартового файла (``rel_path``).
-    :type start_node: str
-    :param nodes: Словарь узлов графа.
-    :type nodes: Dict[str, Dict[str, Any]]
-    :param edges: Список рёбер графа.
-    :type edges: List[Dict[str, str]]
-    :return: Множество ID связанных файлов.
-    :rtype: Set[str]
-    """
+    """Вычисляет полное множество транзитивных зависимостей узла (Upstream + Downstream)."""
     if start_node not in nodes:
         return set()
 
@@ -113,22 +93,14 @@ def get_transitive_related_nodes(
 
 def is_aggregator_hub(rel_path: str, out_degree: int) -> bool:
     """
-    Определяет, является ли файл глобальным агрегатором (роутером, локализацией, barrel-файлом).
-
-    Остановка обхода на таких файлах предотвращает попадание всех 100% файлов проекта
-    в Бандл одного экрана через общие роутеры (например, ``app_routes.dart`` -> ``router_config.dart``).
-
-    :param rel_path: Относительный путь к узлу.
-    :type rel_path: str
-    :param out_degree: Количество исходящих импортов из данного узла.
-    :type out_degree: int
-    :return: ``True``, если узел является глобальным хабом.
-    :rtype: bool
+    Определяет глобальные агрегаторы маршрутизации и локализации (Flutter),
+    чтобы экран через ``app_routes``/``router_config`` не затягивал весь проект.
+    Обычные barrel-файлы (``index.ts``/``index.js``) не блокируются.
     """
     filename = os.path.basename(rel_path).lower()
     hub_patterns = (
         "router_config.", "all_routes.", "app_routes.", "_routes.",
-        "app_localizations", "index.ts", "index.js", "main.dart", "app.dart",
+        "app_localizations",
     )
     if any(p in filename for p in hub_patterns):
         return True
@@ -139,29 +111,17 @@ def compute_smart_bundle(
     start_node: str,
     nodes: Dict[str, Dict[str, Any]],
     edges: List[Dict[str, str]],
-    max_depth: int = 4,
-    pinned_nodes: List[str] | None = None,
+    max_depth: Optional[int] = None,
+    pinned_nodes: Optional[List[str]] = None,
 ) -> List[str]:
     """
-    Собирает изолированный список файлов Бандла для выбранного узла.
+    Собирает дедуплицированный список файлов бандла строго по исходящим импортам (Downstream).
 
-    Идет строго по направлению исходящих импортов (Downstream: от чего зависит ``start_node``),
-    не поднимаясь по родителям к роутерам и не разворачивая глобальные файлы-хабы.
-
-    :param start_node: Корневой файл бандла (``rel_path``).
-    :type start_node: str
-    :param nodes: Словарь узлов графа.
-    :type nodes: Dict[str, Dict[str, Any]]
-    :param edges: Список рёбер графа.
-    :type edges: List[Dict[str, str]]
-    :param max_depth: Максимальная глубина обхода вглубь.
-    :type max_depth: int
-    :param pinned_nodes: Дополнительные закрепленные пользователем файлы.
-    :type pinned_nodes: Optional[List[str]]
-    :return: Упорядоченный список ``rel_path`` файлов, входящих в бандл.
-    :rtype: List[str]
+    - Включает ``start_node``, все ``pinned_nodes`` и транзитивные зависимости каждого из них.
+    - При ``max_depth=None`` обходит все зависимости без обрезки по глубине.
+    - Не поднимается вверх по обратным связям и не разворачивает роутер-хабы/чанки l10n.
     """
-    if start_node not in nodes:
+    if start_node not in nodes and not pinned_nodes:
         return []
 
     forward_adj: Dict[str, List[str]] = {n: [] for n in nodes}
@@ -170,28 +130,34 @@ def compute_smart_bundle(
         if u in forward_adj and v in forward_adj:
             forward_adj[u].append(v)
 
-    bundle_ordered: List[str] = [start_node]
-    visited: Set[str] = {start_node}
+    bundle_ordered: List[str] = []
+    visited: Set[str] = set()
+    queue: deque[Tuple[str, int]] = deque()
+    roots: Set[str] = set()
 
+    def enqueue_seed(node_id: str) -> None:
+        if node_id in nodes and node_id not in visited:
+            visited.add(node_id)
+            roots.add(node_id)
+            bundle_ordered.append(node_id)
+            queue.append((node_id, 0))
+
+    if start_node in nodes:
+        enqueue_seed(start_node)
     if pinned_nodes:
         for pin in pinned_nodes:
-            if pin in nodes and pin not in visited:
-                visited.add(pin)
-                bundle_ordered.append(pin)
-
-    queue: deque[Tuple[str, int]] = deque([(start_node, 0)])
+            enqueue_seed(pin)
 
     while queue:
         curr, depth = queue.popleft()
-        if depth >= max_depth:
+        if max_depth is not None and depth >= max_depth:
             continue
 
         targets = forward_adj.get(curr, [])
-        if curr != start_node and is_aggregator_hub(curr, len(targets)):
+        if curr not in roots and is_aggregator_hub(curr, len(targets)):
             continue
 
         for nxt in targets:
-            # Исключаем автогенерируемые языковые чанки локализации (app_localizations_en.dart и т.п.)
             if "app_localizations_" in nxt and "app_localizations" in curr:
                 continue
             if nxt not in visited:

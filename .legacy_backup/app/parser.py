@@ -358,8 +358,10 @@ class CodeDependencyParser:
                 elif isinstance(node, ast.ImportFrom):
                     prefix = "." * (node.level or 0)
                     base_mod = f"{prefix}{node.module}" if node.module else prefix
-                    if base_mod:
-                        imports.append(base_mod)
+                    has_explicit_names = any(alias.name != "*" for alias in node.names)
+                    if node.module or not has_explicit_names:
+                        if base_mod:
+                            imports.append(base_mod)
                     for alias in node.names:
                         if alias.name != "*":
                             sep = "." if (node.module or not prefix) else ""
@@ -407,10 +409,15 @@ class CodeDependencyParser:
                             m = re.match(r"^from\s+(\.*[\w\.]*)\s+import\s+([\w\.,\s\*]+)", line)
                             if m:
                                 base_mod = m.group(1)
-                                if base_mod:
+                                imported_parts = [
+                                    part.strip().split(" as ")[0].strip()
+                                    for part in m.group(2).split(",")
+                                ]
+                                has_explicit_names = any(p and p != "*" for p in imported_parts)
+                                is_dots_only = bool(re.match(r"^\.+$", base_mod))
+                                if base_mod and (not is_dots_only or not has_explicit_names):
                                     imports.append(base_mod)
-                                for part in m.group(2).split(","):
-                                    clean_name = part.strip().split(" as ")[0].strip()
+                                for clean_name in imported_parts:
                                     if clean_name and clean_name != "*":
                                         sep = "." if not base_mod.endswith(".") else ""
                                         imports.append(f"{base_mod}{sep}{clean_name}")
@@ -673,13 +680,18 @@ class CodeDependencyParser:
     def get_snapshot(self) -> Dict[str, Any]:
         """
         Возвращает атомарный потокобезопасный снимок графа для отдачи в REST API.
+        Исключает абсолютный путь хост-системы ``path`` из сериализуемых узлов.
 
         :return: Словарь с копиями списков ``nodes``, ``edges`` и ``circular_edges``.
         :rtype: Dict[str, Any]
         """
         with self._lock:
+            safe_nodes = [
+                {k: v for k, v in node.items() if k != "path"}
+                for node in self.nodes.values()
+            ]
             return {
-                "nodes": list(self.nodes.values()),
+                "nodes": safe_nodes,
                 "edges": list(self.edges),
                 "circular_edges": list(self.circular_edges),
             }

@@ -1,3 +1,6 @@
+// ========================================================
+// FILE: app/static/js/settings-controller.js
+// ========================================================
 /**
  * @fileoverview Контроллер модального окна настроек анализатора и фильтрации ресурсов.
  * @module settingsController
@@ -14,13 +17,28 @@ export function applyIgnoreFilterToCurrentProject() {
     const { excludeDirs, excludeFiles } = state.ignoreSettings;
     const dirsSet = new Set(excludeDirs);
 
-    state.projectFiles = state.projectFiles.filter(file => {
-        if (dirsSet.has(file.folder)) return false;
+    const filtered = state.projectFiles.filter(file => {
+        const dirSegments = file.id.split('/').slice(0, -1);
+        if (dirSegments.some(seg => dirsSet.has(seg))) return false;
+        if (file.folder && dirsSet.has(file.folder)) return false;
         if (isFileIgnored(file.name, excludeFiles)) return false;
         return true;
     });
 
-    if (state.selectedFileId && !state.projectFiles.some(f => f.id === state.selectedFileId)) {
+    const validIds = new Set(filtered.map(f => f.id));
+    state.projectFiles = filtered.map(file => ({
+        ...file,
+        dependencies: (file.dependencies || []).filter(d => validIds.has(d.target))
+    }));
+
+    if (state.activeProjectName) {
+        state.projects.set(state.activeProjectName, state.projectFiles);
+    }
+
+    state.customContextFiles = new Set([...state.customContextFiles].filter(id => validIds.has(id)));
+    state.excludedContextFiles = new Set([...state.excludedContextFiles].filter(id => validIds.has(id)));
+
+    if (state.selectedFileId && !validIds.has(state.selectedFileId)) {
         state.selectedFileId = state.projectFiles[0]?.id || null;
     }
 }
