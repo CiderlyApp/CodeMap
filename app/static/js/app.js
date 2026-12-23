@@ -1,5 +1,5 @@
 /**
- * @fileoverview Главный контроллер и точка входа приложения CodeMap.
+ * @fileoverview Главный контроллер и точка входа приложения Palma.
  * @module app
  */
 
@@ -53,7 +53,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.info('Серверный бэкенд недоступен, работаем с локальным кэшем:', err);
         });
     } catch (err) {
-        console.error('Ошибка инициализации CodeMap:', err);
+        console.error('Ошибка инициализации Palma:', err);
     }
 });
 

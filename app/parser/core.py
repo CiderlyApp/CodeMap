@@ -283,20 +283,20 @@ class CodeDependencyParser:
             return get_transitive_related_nodes(start_node, self.nodes, self.edges)
 
     def get_smart_bundle(
-            self,
-            start_node: str,
-            max_depth: Optional[int] = None,
-            pinned_nodes: Optional[List[str]] = None,
-        ) -> List[str]:
-            """Формирует изолированный состав бандла (файл + все зависимости, включая pinned)."""
-            with self._lock:
-                return compute_smart_bundle(
-                    start_node=start_node,
-                    nodes=self.nodes,
-                    edges=self.edges,
-                    max_depth=max_depth,
-                    pinned_nodes=pinned_nodes,
-                )
+        self,
+        start_node: str,
+        max_depth: Optional[int] = None,
+        pinned_nodes: Optional[List[str]] = None,
+    ) -> List[str]:
+        """Формирует изолированный состав бандла (файл + все зависимости, включая pinned)."""
+        with self._lock:
+            return compute_smart_bundle(
+                start_node=start_node,
+                nodes=self.nodes,
+                edges=self.edges,
+                max_depth=max_depth,
+                pinned_nodes=pinned_nodes,
+            )
 
     def get_snapshot(self) -> Dict[str, Any]:
         """Возвращает потокобезопасный снимок графа без абсолютных путей хоста ``path``."""

@@ -10,7 +10,7 @@ venv/
 build/
 dist/
 
-# CodeMap Cache
+# Palma Cache
 backend/app/cache.json
 cache.json
 

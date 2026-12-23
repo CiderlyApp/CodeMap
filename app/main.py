@@ -179,7 +179,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app: FastAPI = FastAPI(
-    title="Code Dependency Mapper",
+    title="Palma",
     description="Интерактивная архитектурная карта зависимостей исходного кода",
     version="1.4.0",
     lifespan=lifespan,
@@ -239,7 +239,7 @@ def list_filesystem_projects() -> Dict[str, Any]:
             raise HTTPException(status_code=500, detail="Не удалось прочитать каталог проектов")
 
         for item in items:
-            if item.startswith("."):
+            if item.startswith(".") or "-task-" in item:
                 continue
             full_item_path = os.path.join(CODE_DIR, item)
             try:
@@ -325,7 +325,7 @@ async def rescan_project() -> Dict[str, Any]:
 @app.get("/api/bundle")
 def get_node_bundle(
     node: str = Query(..., description="Относительный путь корневого файла"),
-    max_depth: int = Query(default=4, ge=1, le=15, description="Глубина транзитивных импортов"),
+    max_depth: Optional[int] = Query(default=None, ge=1, le=15, description="Глубина транзитивных импортов"),
     pinned: Optional[str] = Query(default=None, description="Закрепленные файлы через запятую"),
 ) -> Dict[str, Any]:
     """
@@ -430,7 +430,7 @@ def export_code_post(payload: ExportRequest) -> Response:
             continue
 
         full_path = file_data["path"]
-        if not analyzer._is_safe_path(full_path):
+        if not analyzer.is_safe_path(full_path):
             continue
 
         header = (
@@ -486,7 +486,7 @@ def export_code_ai(payload: ExportRequest) -> Dict[str, Any]:
             continue
 
         full_path = file_data["path"]
-        if not analyzer._is_safe_path(full_path):
+        if not analyzer.is_safe_path(full_path):
             continue
 
         output.append(f"### Файл: `{rel_path}`")

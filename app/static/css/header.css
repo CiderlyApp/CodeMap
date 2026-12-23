@@ -206,10 +206,10 @@
 }
 
 .rescan-project-btn.is-loading .rescan-project-btn__icon {
-    animation: codemap-spin 0.8s linear infinite;
+    animation: palma-spin 0.8s linear infinite;
 }
 
-@keyframes codemap-spin {
+@keyframes palma-spin {
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
 }

@@ -3,7 +3,7 @@
  * @module storageCache
  */
 
-const DB_NAME = 'CodeMapDatabase';
+const DB_NAME = 'PalmaDatabase';
 const DB_VERSION = 1;
 const STORES = { PROJECTS: 'projects', METADATA: 'metadata' };
 

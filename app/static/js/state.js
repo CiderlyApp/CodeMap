@@ -1,5 +1,5 @@
 /**
- * @fileoverview Единый источник правды (Single Source of Truth) для CodeMap.
+ * @fileoverview Единый источник правды (Single Source of Truth) для Palma.
  * @module state
  */
 

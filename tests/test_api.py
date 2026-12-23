@@ -30,6 +30,7 @@ def setup_test_environment(tmp_path, monkeypatch):
 
     # Подменяем пути анализатора и модуля
     analyzer.root_dir = str(tmp_path)
+    analyzer._resolver.root_dir = str(tmp_path)
     import app.main as app_module
     app_module.CODE_DIR = str(tmp_path)
 

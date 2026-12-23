@@ -30,7 +30,7 @@ export function isFileIgnored(filename, masks = []) {
 export async function pickProjectDirectoryReadOnly() {
     if (!('showDirectoryPicker' in window)) return null;
     try {
-        const handle = await window.showDirectoryPicker({ id: 'codemap-dir', mode: 'read' });
+        const handle = await window.showDirectoryPicker({ id: 'palma-dir', mode: 'read' });
         lastDirectoryHandle = handle;
         return handle;
     } catch (err) {
@@ -321,12 +321,12 @@ export function resolveImportPath(currentFile, targetModule, allPaths, allPathsS
 export function mountRescanProjectButton(onRescanSuccess, getIgnoreSettings = null) {
     if (typeof document === 'undefined' || document.getElementById('btn-rescan-project')) return;
 
-    const styleId = 'codemap-rescan-btn-styles';
+    const styleId = 'palma-rescan-btn-styles';
     if (!document.getElementById(styleId)) {
         const style = document.createElement('style');
         style.id = styleId;
         style.textContent = `
-            .codemap-rescan-btn {
+            .palma-rescan-btn {
                 display: inline-flex;
                 align-items: center;
                 gap: 6px;
@@ -342,19 +342,19 @@ export function mountRescanProjectButton(onRescanSuccess, getIgnoreSettings = nu
                 cursor: pointer;
                 transition: all 0.18s ease;
             }
-            .codemap-rescan-btn:hover:not(:disabled) {
+            .palma-rescan-btn:hover:not(:disabled) {
                 background: rgba(56, 189, 248, 0.22);
                 border-color: #38bdf8;
                 color: #ffffff;
             }
-            .codemap-rescan-btn:disabled {
+            .palma-rescan-btn:disabled {
                 opacity: 0.6;
                 cursor: wait;
             }
-            .codemap-rescan-btn.is-spinning svg {
-                animation: codemapSpin 0.8s linear infinite;
+            .palma-rescan-btn.is-spinning svg {
+                animation: palmaSpin 0.8s linear infinite;
             }
-            @keyframes codemapSpin {
+            @keyframes palmaSpin {
                 from { transform: rotate(0deg); }
                 to { transform: rotate(360deg); }
             }
@@ -365,7 +365,7 @@ export function mountRescanProjectButton(onRescanSuccess, getIgnoreSettings = nu
     const btn = document.createElement('button');
     btn.id = 'btn-rescan-project';
     btn.type = 'button';
-    btn.className = 'codemap-rescan-btn';
+    btn.className = 'palma-rescan-btn';
     btn.title = 'Пересканировать файлы проекта со сбросом кэша';
     btn.innerHTML = `
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -374,12 +374,12 @@ export function mountRescanProjectButton(onRescanSuccess, getIgnoreSettings = nu
             <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
             <path d="M16 16h5v5"/>
         </svg>
-        <span class="codemap-rescan-btn__text">Пересканировать</span>
+        <span class="palma-rescan-btn__text">Пересканировать</span>
     `;
 
     btn.addEventListener('click', async () => {
         if (btn.disabled) return;
-        const textSpan = btn.querySelector('.codemap-rescan-btn__text');
+        const textSpan = btn.querySelector('.palma-rescan-btn__text');
         const oldText = textSpan.textContent;
 
         try {
@@ -394,7 +394,7 @@ export function mountRescanProjectButton(onRescanSuccess, getIgnoreSettings = nu
                 if (typeof onRescanSuccess === 'function') {
                     await onRescanSuccess({ mode: 'local', files: scannedGraph });
                 } else {
-                    window.dispatchEvent(new CustomEvent('codemap:local-rescan', {
+                    window.dispatchEvent(new CustomEvent('palma:local-rescan', {
                         detail: { name: lastDirectoryHandle.name, files: scannedGraph }
                     }));
                 }
@@ -405,7 +405,7 @@ export function mountRescanProjectButton(onRescanSuccess, getIgnoreSettings = nu
                 if (typeof onRescanSuccess === 'function') {
                     await onRescanSuccess({ mode: 'server', data: serverData });
                 } else {
-                    window.dispatchEvent(new CustomEvent('codemap:server-rescan', { detail: serverData }));
+                    window.dispatchEvent(new CustomEvent('palma:server-rescan', { detail: serverData }));
                 }
             }
 

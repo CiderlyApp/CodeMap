@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Скрипт безопасной очистки старых, перекрытых и дублирующихся файлов CodeMap.
+Скрипт безопасной очистки старых, перекрытых и дублирующихся файлов Palma.
 
 Запуск:
     python cleanup_legacy.py                    # предпросмотр (ничего не трогает)
@@ -76,7 +76,7 @@ def find_remaining_references(root: Path, legacy_rel_set: set[str]) -> list[str]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Очистка legacy/дублирующихся файлов CodeMap")
+    parser = argparse.ArgumentParser(description="Очистка legacy/дублирующихся файлов Palma")
     parser.add_argument("--apply", action="store_true", help="Выполнить удаление/перенос (по умолчанию dry-run)")
     parser.add_argument("--backup", action="store_true", help="Переместить файлы в .legacy_backup/ вместо удаления")
     parser.add_argument("--root", default=".", help="Корень репозитория (по умолчанию текущая папка)")
